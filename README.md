@@ -3,7 +3,7 @@
 Host di stampa 3D desktop Linux, dedicato alla Tronxy X1 con firmware **Marlin X1 Custom R1**.
 Nessun browser, servizio web, server remoto o scheda SD necessari. L'applicazione non modifica il firmware, non esegue homing o riscaldamento alla connessione.
 
-**Versione 0.2.0 — integrazione desktop Linux, 30 dicembre 2026.**
+**Versione 0.3.0 — slicing STL integrato e stampa USB, 30 dicembre 2026.**
 
 ## Installazione su Nobara/Fedora (una sola volta)
 
@@ -16,6 +16,8 @@ Se hai già clonato il repository:
     cd ~/Blasfemia
     git pull
     bash install.sh
+
+L'installer installa anche il pacchetto nativo `prusa-slicer`, se il suo motore CLI non è presente. **Non apre la sua interfaccia grafica:** Blasfemia lo usa soltanto come processo di slicing locale e isolato, senza browser e senza profili personali.
 
 L'installer aggiunge Blasfemia al menu delle applicazioni KDE/GNOME con un'icona e una voce `.desktop` (`Terminal=false`). Dopo questa operazione **avvia Blasfemia dal menu**, non dal terminale: il launcher esegue direttamente Python con il modulo grafico. Mantieni la cartella del repository nella sua posizione; per spostarla, riesegui l'installer dal nuovo percorso. `run.sh` resta disponibile solo per sviluppo/diagnostica.
 
@@ -36,7 +38,7 @@ Scollegare/ricollegare il dispositivo a macchina ferma. Non serve disinstallare 
 
 ### Ambiente di test alternativo
 
-Il comportamento del pacchetto Fedora Printrun 2.0.0-rc8 non è stato verificato in laboratorio. I test usano Python 3.12 e Printrun 2.2.0. Se serve un ambiente isolato e Tk è disponibile nell'interprete:
+Il comportamento del pacchetto Fedora Printrun 2.0.0-rc8 e del motore PrusaSlicer RPM 2.9.6 non è stato verificato sulla macchina reale. I test usano Python 3.12, Printrun 2.2.0 e PrusaSlicer CLI 2.8.1. È possibile indicare un eseguibile CLI alternativo con la variabile `BLASFEMIA_SLICER` (solo per installazioni personalizzate/test). Se serve un ambiente isolato e Tk è disponibile nell'interprete:
 
     uv venv --python 3.12 .venv
     uv pip install --python .venv/bin/python --no-deps -r requirements.txt
@@ -44,21 +46,34 @@ Il comportamento del pacchetto Fedora Printrun 2.0.0-rc8 non è stato verificato
 
 ## Uso
 
-1. Collegare la stampante ferma e fredda, premere **Connetti** (la porta viene rilevata automaticamente). Il profilo usa 250000 baud e richiede risposta M115 Marlin con identificazione Tronxy X1 Custom e una risposta M105.
+### Preparazione di un modello
+
+1. Aprire Blasfemia dal menu del desktop. La scheda **Preparazione STL** funziona anche senza stampante collegata.
+2. Premere **Importa STL** (ASCII o binario). Vengono mostrate dimensioni e anteprima isometrica schematica del modello centrato nel piano.
+3. Modificare le impostazioni: altezza del primo strato e degli altri strati, riempimento, pareti, strati superiori/inferiori, temperature PLA, velocità, retrazione, ventola del pezzo, brim, supporti e scala uniforme. Il profilo è fissato a Tronxy X1 con ugello 0,4 mm, filamento 1,75 mm, volume 150 × 150 × 150 mm e piano non riscaldato. La ventola del dissipatore non è quella del pezzo e deve funzionare sempre.
+4. Premere **Esegui slicing**. Il motore genera G-code Marlin testuale in una cartella temporanea isolata, senza aprire PrusaSlicer e senza alterare l'STL né i suoi profili. La verifica controlla anche le coordinate XYZ del G-code generato e i limiti di temperatura. Il modello non viene riparato preventivamente da Blasfemia; eventuali problemi geometrici sono gestiti o segnalati dal motore esterno.
+5. Vengono visualizzati il numero di strati, la stima di tempo/filamento, l'anteprima schematica del percorso XY e il G-code pronto nella scheda stampa. Se cambiano le impostazioni o il modello, il risultato precedente viene invalidato: bisogna eseguire nuovamente lo slicing.
+6. **Esporta G-code** salva un file `.gcode` nella destinazione scelta; **Stampa via USB** passa alla schermata di controllo e, soltanto dopo connessione e conferma delle verifiche fisiche, può avviare lo stesso lavoro. L'esportazione non richiede la stampante.
+
+La prima prova reale consigliata è un modello piccolo. I valori iniziali sono conservativi, non sostituiscono le calibrazioni della singola macchina.
+
+### Controllo e stampa
+
+1. Collegare la stampante ferma e fredda, premere **Connetti**. Il profilo usa 250000 baud e richiede risposta M115 Marlin con identificazione Tronxy X1 Custom e una risposta M105.
 2. Verificare fisicamente finecorsa e direzioni, termistore, ventola del dissipatore e limite reale dell'hotend. M105 a temperatura ambiente non certifica l'accuratezza a caldo; M119 mostra lo stato dei contatti. Solo dopo questi controlli spuntare la conferma.
 3. Il controllo manuale permette home XYZ, piccoli jog, target hotend entro 0-210 °C e spegnimento del riscaldatore. I jog richiedono un home comandato dall'app. Nessun movimento è automatico alla connessione.
-4. Generare nello slicer un G-code **Marlin** per 150×150×150 mm, ugello 0,4 mm, piano non riscaldato. Usare un file noto e affidabile. Caricare il file con **Apri G-code** e verificare la preview schematica XY. Il file originale resta invariato; il job aggiunge M400 e M104 S0 in coda.
+4. Caricare il risultato della preparazione oppure un G-code Marlin affidabile con **Apri G-code**. Il file originale resta invariato; il job aggiunge M400 e M104 S0 in coda.
 5. Premere **Stampa via USB** e confermare. Si può sospendere il flusso e riprenderlo; la pausa non ferma istantaneamente i movimenti già accodati e mantiene il riscaldamento. Non muovere la stampante durante la pausa. Non sospendere il PC.
 6. In emergenza usare **ARRESTO M112**, che tenta di interrompere il firmware via seriale anche senza attendere l'ack e disconnette l'app. Il riavvio della stampante sarà richiesto. **Tenere sempre accessibile l'interruttore fisico**; se il comando non arriva, spegnere la macchina. Non lasciare la stampante incustodita.
 
 ### Protezioni e limiti del profilo
 
-- Il profilo v0.2 limita il target a 210 °C, non una certificazione del limite fisico dell'hotend. Non utilizzare valori superiori alla temperatura ammessa dai componenti effettivi. Le protezioni termiche del firmware restano attive.
+- Il profilo v0.3 limita il target a 210 °C, non una certificazione del limite fisico dell'hotend. Non utilizzare valori superiori alla temperatura ammessa dai componenti effettivi. Le protezioni termiche del firmware restano attive.
 - La prevalidazione rifiuta alcuni comandi incompatibili/pericolosi, temperature del bed non nulle, comandi EEPROM/firmware, parametri velocità/accelerazione superiori a quelli R1 e righe troppo lunghe. **Non è un validatore completo del G-code**, non controlla ogni parametro né garantisce assenza di collisioni. Usare solo file affidabili e generati per la propria stampante.
 - Se il file viene rifiutato per M201/M203/M204, disattivare l'emissione dei limiti macchina da parte dello slicer o impostarli a X/Y max 80 mm/s, Z 2, E 25; accelerazioni X/Y 400, Z 40, E 1000; stampa 250, retrazione 1000, viaggio 400 mm/s².
-- La console v0.2 accetta comandi diagnostici M105, M115, M114, M119, M503, M27, M20 e M21, non arbitrari comandi di riscaldamento/movimento. L'interfaccia offre controlli dedicati.
+- La console v0.3 accetta comandi diagnostici M105, M115, M114, M119, M503, M27, M20 e M21, non arbitrari comandi di riscaldamento/movimento. L'interfaccia offre controlli dedicati.
 - La percentuale indica l'avanzamento delle righe inviate, non il tempo residuo. Anteprima XY semplificata, non rendering 3D.
-- Nessuno slicer integrato, nessun invio su SD, nessuna ripresa dopo blackout o stampa autonoma in assenza del PC.
+- Lo slicer supporta un STL alla volta, scala uniforme e profilo PLA X1. Non include ancora rotazione dell'oggetto, piatti multipli, editing della mesh, supporti dipinti, preview 3D interattiva a strati o invio su SD. La stampa via USB richiede che il PC resti acceso; nessuna ripresa dopo blackout.
 - Il rilevamento guasti e M112 software **non sostituiscono** le protezioni fisiche e l'interruttore di alimentazione.
 
 ## Test
@@ -73,4 +88,4 @@ I test utilizzano una porta PTY Linux e il vero motore printcore, con firmware s
 
 **Non ancora collaudato sulla Tronxy reale.** Il primo test sul PC deve essere solo una connessione a freddo e diagnostica M105/M115/M119; movimento e stampa soltanto dopo i controlli fisici.
 
-Il motore Printrun è un progetto GPLv3; viene utilizzato come dipendenza esterna, non copiato nel repository. Il repository Blasfemia è pubblico; nessuna licenza pubblica aggiunta in questa fase.
+I motori esterni Printrun (GPLv3) e PrusaSlicer (AGPLv3) sono dipendenze installate separatamente, non copiati nel repository. Il repository Blasfemia è pubblico; nessuna licenza pubblica aggiunta in questa fase.

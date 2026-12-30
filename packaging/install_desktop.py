@@ -27,11 +27,11 @@ def install(root, data_home, python):
     entry = applications / 'blasfemia.desktop'
     entry.write_text('\n'.join([
         '[Desktop Entry]', 'Type=Application', 'Name=Blasfemia',
-        'Comment=Controllo e stampa 3D via USB per Tronxy X1',
+        'Comment=Slicing STL e stampa 3D via USB per Tronxy X1',
         f'Exec={desktop_exec_arg(python)} -m blasfemia',
         f'Path={desktop_string(root)}', 'Icon=blasfemia',
         'Terminal=false', 'StartupNotify=true', 'StartupWMClass=Blasfemia',
-        'Categories=Utility;Engineering;', 'Keywords=3D;Printer;Marlin;Tronxy;', ''
+        'Categories=Utility;Engineering;', 'Keywords=3D;Printer;Marlin;Tronxy;STL;G-code;', ''
     ]), encoding='utf-8')
     entry.chmod(0o644)
     return entry

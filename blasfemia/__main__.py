@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 from .core import Controller, ports, choose_port, load_job, BAUD, TEMP_LIMIT, ALLOWED_CONSOLE
+from .prepare import PreparePanel
 
 BG="#161a21"; PANEL="#202630"; TEXT="#e9edf4"; MUTED="#a8b4c3"; ORANGE="#f5a657"; GREEN="#67c9a2"
 
@@ -15,8 +16,8 @@ class App:
         self.root.title("Blasfemia — Tronxy X1")
         self.icon = tk.PhotoImage(file=str(Path(__file__).parent / "assets" / "blasfemia.png"))
         self.root.iconphoto(True, self.icon)
-        self.root.geometry("1120x760")
-        self.root.minsize(910,630)
+        self.root.geometry("1180x820")
+        self.root.minsize(950,700)
         self.root.configure(bg=BG)
         self.controller=Controller()
         self.state="disconnected"
@@ -68,6 +69,9 @@ class App:
         s.configure("TCombobox",fieldbackground="#10151b",foreground=TEXT,selectbackground="#10151b",selectforeground=TEXT,arrowcolor=TEXT)
         s.map("TCombobox",fieldbackground=[("readonly","#10151b")],foreground=[("readonly",TEXT)])
         s.configure("TCheckbutton",background=BG,foreground=TEXT)
+        s.configure("TNotebook",background=BG,borderwidth=0)
+        s.configure("TNotebook.Tab",background="#293440",foreground=TEXT,padding=(18,7))
+        s.map("TNotebook.Tab",background=[("selected",PANEL)],foreground=[("selected",ORANGE)])
         s.configure("Horizontal.TProgressbar",troughcolor="#11161d",background=GREEN,thickness=9)
 
     def btn(self,parent,text,action,key=None,style="TButton"):
@@ -89,7 +93,12 @@ class App:
         self.btn(bar,"Disconnetti",lambda:self.controller.request("disconnect"),"disconnect").pack(side="left",padx=4)
         self.btn(bar,"ARRESTO M112",self.emergency,"stop","Stop.TButton").pack(side="right")
         ttk.Checkbutton(self.root,text="Ho verificato finecorsa, direzioni, termistore, dissipatore e limite termico; macchina libera",variable=self.checked,command=self.update_buttons).pack(anchor="w",padx=20,pady=(0,8))
-        main=ttk.Frame(self.root,padding=(20,0,20,15));main.pack(fill="both",expand=True)
+        self.notebook=ttk.Notebook(self.root);self.notebook.pack(fill="both",expand=True,padx=12,pady=(0,12))
+        self.monitor_tab=ttk.Frame(self.notebook)
+        self.prepare_panel=PreparePanel(self.notebook,self.accept_job,self.invalidate_sliced,self.start_sliced,self.show_monitor,self.note)
+        self.notebook.add(self.prepare_panel,text="Preparazione STL")
+        self.notebook.add(self.monitor_tab,text="Controllo e stampa")
+        main=ttk.Frame(self.monitor_tab,padding=(10,8,10,10));main.pack(fill="both",expand=True)
         main.columnconfigure(0,weight=3);main.columnconfigure(1,weight=2);main.rowconfigure(0,weight=1);main.rowconfigure(1,weight=0)
         self.main=main
         left=ttk.Frame(main,style="Card.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,8),pady=(0,8))
@@ -142,7 +151,11 @@ class App:
         # Make endstop diagnostics reachable without exposing the raw console.
         self.btn(bar,"Finecorsa",self.show_endstops,"check_endstops").pack(side="left",padx=4)
 
+    def show_monitor(self):
+        self.notebook.select(self.monitor_tab)
+
     def show_endstops(self):
+        self.show_monitor()
         if not self.diagnostics_visible:
             self.toggle_diagnostics()
         self.manual(["M119"])
@@ -211,7 +224,28 @@ class App:
             self.note("Console v0.1: comandi diagnostici: "+", ".join(sorted(ALLOWED_CONSOLE)));return
         self.manual([cmd]);self.command.set("")
 
+    def accept_job(self,job):
+        self.job=job;self.loading=False;self.filename.set(f"{job.path.name} • {len(job.lines):,} comandi")
+        self.progress.set(f"0 / {len(job.lines):,}");self.progress_value.set(0)
+        self.draw_preview();self.update_buttons()
+
+    def invalidate_sliced(self,job):
+        if self.job is job:
+            self.job=None;self.filename.set("Nessun file G-code");self.progress.set("0 / 0");self.progress_value.set(0)
+            if hasattr(self,"preview"):self.draw_preview();self.update_buttons()
+
+    def start_sliced(self,job):
+        if self.state in ("printing","paused","finishing"):return
+        self.accept_job(job);self.show_monitor()
+        if self.state!="ready":
+            messagebox.showinfo("Stampa USB","G-code pronto. Connetti la stampante, quindi avvia la stampa.");return
+        if not self.checked.get():
+            messagebox.showinfo("Stampa USB","G-code pronto. Conferma prima i controlli fisici della stampante.");return
+        self.start()
+
     def open_job(self):
+        if self.prepare_panel.working:
+            messagebox.showinfo("Preparazione","Attendi la fine dello slicing o annullalo prima di caricare un altro file.");return
         p=filedialog.askopenfilename(filetypes=[("G-code","*.gcode *.gco *.g"),("Tutti i file","*")])
         if not p:return
         self.loading=True;self.filename.set("Verifica del G-code…");self.update_buttons()
@@ -221,6 +255,8 @@ class App:
         threading.Thread(target=work,daemon=True).start()
 
     def start(self):
+        if self.prepare_panel.working:
+            messagebox.showinfo("Preparazione","Attendi la fine dello slicing o annullalo.");return
         if not self.job or not self.checked.get():return
         if not messagebox.askyesno("Avvia stampa",f"Stampare {self.job.path.name}?\nVerifica che il file sia per X1 0,4 mm, il piano sia libero e resta presente."):
             return
@@ -256,6 +292,7 @@ class App:
             for sign in (-1,1):enable[f"jog{axis}{sign}"]=ready and checked and self.homed and not self.home_pending
         for key,b in self.buttons.items():b.configure(state="normal" if enable.get(key,False) else "disabled")
         self.port_combo.configure(state="readonly" if offline else "disabled")
+        if hasattr(self,"prepare_panel"):self.prepare_panel.set_printing(busy or self.loading)
 
     def drain(self):
         for i in range(250):
@@ -279,8 +316,7 @@ class App:
             elif kind=="progress":
                 done,total=data;self.progress_value.set(100*done/max(total,1));self.progress.set(f"{done:,} / {total:,} righe inviate")
             elif kind=="job":
-                self.job=data;self.loading=False;self.filename.set(f"{data.path.name} • {len(data.lines):,} comandi")
-                self.progress.set(f"0 / {len(data.lines):,}");self.progress_value.set(0);self.draw_preview();self.update_buttons()
+                self.accept_job(data)
             elif kind=="job_error":
                 self.loading=False;self.job=None;self.filename.set("File non caricato")
                 self.note(data);self.draw_preview();self.update_buttons();messagebox.showerror("G-code non valido",data)
@@ -323,12 +359,16 @@ class App:
         active=self.state in ("printing","paused","finishing") or (self.temp[1] or 0)>0
         if active and not messagebox.askyesno("Chiudi","La stampante è attiva. Inviare M112 e chiudere?"):
             return
+        self.prepare_panel.shutdown()
         self.controller.request("close")
         self.status.set("Chiusura…")
         self.root.after(100,self.wait_close)
 
     def wait_close(self):
-        if not self.controller.worker.is_alive():self.root.destroy()
+        preparing=self.prepare_panel.work_thread
+        if not self.controller.worker.is_alive() and not (preparing and preparing.is_alive()):
+            self.prepare_panel.shutdown()
+            self.root.destroy()
         else:self.root.after(100,self.wait_close)
 
 def main():

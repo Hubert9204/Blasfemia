@@ -10,6 +10,12 @@ if ! "$PY" -c 'import tkinter; from printrun.printcore import printcore; from se
     PY=python3
     "$PY" -c 'import tkinter; from printrun.printcore import printcore; from serial.tools import list_ports'
 fi
+# Blasfemia calls only the local CLI engine, never the PrusaSlicer GUI.
+if ! "$PY" -c 'from blasfemia.slicer import find_engine; assert find_engine()' >/dev/null 2>&1; then
+    echo "Installazione del motore di slicing locale..."
+    sudo dnf install prusa-slicer
+    "$PY" -c 'from blasfemia.slicer import find_engine; assert find_engine(), "Motore CLI non trovato"'
+fi
 # Only the fixed, vendor/product-specific udev rule needs administrator rights.
 # User applications are not run as root.
 sudo install -m 0644 packaging/70-blasfemia-tronxy.rules /etc/udev/rules.d/70-blasfemia-tronxy.rules

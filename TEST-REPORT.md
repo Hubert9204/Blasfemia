@@ -27,3 +27,15 @@ I sei metodi di test comprendono più asserzioni e sottocasi. Lanciare `python3 
 - NON VERIFICATI: caricamento del menu KDE e connessione fisica sulla macchina Nobara dell'utente; applicazione effettiva di `uaccess` su quell'hardware; GUI con display reale (server grafico di prova non avviabile nel container); versione RPM Printrun 2.0.0-rc8.
 
 La prima prova reale resta la sola connessione a freddo; i controlli fisici e le protezioni di stampa non sono stati rimossi.
+
+# Test Blasfemia 0.3.0 — STL, slicing e stampa
+
+30 dicembre 2026 — Python 3.12, Printrun 2.2.0, pyserial 3.5 e **PrusaSlicer CLI 2.8.1 reale**, AppImage ufficiale estratta nell'ambiente QA (non inclusa nel repository).
+
+- **25 test automatici superati** (16 regressioni desktop/USB + 9 slicing) in circa 12 secondi.
+- Importazione STL binario/ASCII, rifiuto file non validi, coordinate non finite, limiti di dimensioni, temperatura e velocità; verifica delle coordinate del G-code generato.
+- Slicing reale di cubo da 20 mm: 100 strati a 0,20 mm (primo 0,24), 20.166 comandi, stima 24m 43s, 1,23 m di filamento. G-code esportato identico al file del motore; STL originale immutato.
+- Secondo slicing reale (scala 50%, layer 0,15, infill 25%, temperatura primo strato 205 °C, strati successivi 195 °C, ventola 60%, supporti attivati): 66 strati, 5.641 comandi, verifica dei relativi M109/M104/M106.
+- Slicing reale di cubo 2 mm, trasmissione del G-code risultante attraverso il vero Printcore a Marlin simulato su PTY, resend/checksum elaborati, fine stampa con target a zero. Il simulatore non riscalda e non muove hardware.
+- Prova GUI con Xvfb (finestra Tk reale): invocazione pulsanti Importa STL, Esegui slicing, Esporta G-code e Stampa via USB; file esportato verificato byte per byte; caricamento automatico nel controllo stampa; cambiamento impostazioni invalida il risultato precedente. Controllo visivo e geometrico dei pulsanti a 1180×820 e 950×700.
+- Non ancora collaudati: motore RPM Fedora/Nobara 2.9.6, GUI KDE sulla macchina dell'utente, stampa fisica e calibrazioni X1. Anteprima schematica, STL singolo, supporti automatici; niente posizionamento libero o preview 3D per strato in questa versione.
