@@ -1,0 +1,42 @@
+# Confronto funzionale — Blasfemia 0.4
+
+Analisi del 30 dicembre 2026. Obiettivo: un'applicazione desktop unica per la Tronxy X1, senza server e senza esporre GUI di slicer terzi. Il confronto non è un conteggio arbitrario di tutte le impostazioni di altri software; priorità alle funzioni realmente utilizzabili con questa macchina.
+
+## Fonti di riferimento
+
+- [PrusaSlicer 3.0: primo utilizzo](https://help.prusa3d.com/article/first-print-with-prusaslicer-3-0-0_1079761) — importazione, orientamento, disposizione, profili e anteprima.
+- [PrusaSlicer: supporti](https://help.prusa3d.com/article/support-material_1698?product=prusaslicer) — generazione automatica e scelta delle strategie.
+- [UltiMaker Cura: primo utilizzo](https://support.ultimaker.com/s/article/1872100983001) — impostazioni avanzate, slicing, slider strati ed esportazione.
+- [UltiMaker Cura: impostazioni per modello](https://support.ultimaker.com/s/article/1667411288884) — override individuali, da implementare separatamente.
+- [OrcaSlicer: altezza variabile degli strati](https://github.com/OrcaSlicer/OrcaSlicer/wiki/prepare_variable_layer_height) — regolazione adattiva e manuale.
+
+## Matrice dei divari
+
+| Area | Blasfemia 0.3 | Blasfemia 0.4 | Divari residui |
+|---|---|---|---|
+| Import | STL singolo | STL/OBJ/3MF core, più oggetti | STEP, AMF, SVG; 3MF con estensioni, texture o configurazione completa |
+| Gestione piano | Modello centrato | Fino a 24 oggetti, selezione, duplica, elimina, disposizione automatica | Piani multipli, nesting a sagoma, stampa sequenziale collision-aware |
+| Trasformazioni | Scala uniforme | Traslazione X/Y numerica e trascinamento dall'alto; rotazione XYZ, specchio X/Y, adatta, faccia sul piano | Scala non uniforme, manipolatori 3D, snap, supporto scene complesse |
+| Visualizzazione | Vista isometrica fissa | Camera orbitale, vista dall'alto, zoom, selezione di facce | Rendering GPU completo, trasparenze, clipping, diagnosi mesh |
+| Profili | Valori singoli | 4 preset PLA e preset personali persistenti | Libreria stampanti, filamenti, profili per ugelli e materiali aggiuntivi |
+| Progetti | Nessuno | Archivio nativo autonomo con geometrie e impostazioni | Standard 3MF esportabile, salvataggio automatico/versioni |
+| Qualità | Layer, pareti, top/bottom | Larghezza linea, Arachne/classic, 9 pattern di infill, cuciture, ironing, pattern superfici, pareti extra, compensazioni | Layer adattivi, modificatori, painting cucitura, split/taglio/mesh repair visuale |
+| Velocità | Globali e travel | Primo strato, parete esterna, infill, ponti, limite portata, durata minima strato; Z-hop, wipe, retrazione avanzata, evita attraversamento pareti | Accelerazioni per feature, analisi vibrazioni, configurazione firmware |
+| Materiale | Temperatura/ventola | Flusso, bridge flow, densità, costo/kg, ventola pezzo | Procedure calibrazione assistita, torre temperatura, pressure advance (dipendente da firmware) |
+| Supporti/adesione | Supporti sì/no, brim | Grid, snug, organic; angolo, Z-gap, supporti solo dal piano, spaziatura, interfaccia, skirt, tipi brim | Supporti dipinti, blockers/modificatori, raft e tecniche specifiche da convalidare per piano freddo |
+| Preview | Aggregato XY | Percorsi effettivi per strato e categoria, toggle viaggi, zoom, altezza Z | Preview 3D volumetrica, simulazione progressiva, modalità velocità/portata/temperatura |
+| Stime | Tempo e metri | Tempo, metri, grammi, costo materiale | Profilazione tempo fisico, consumo energetico, storia costi |
+| Stampa | USB, pausa/ripresa, M112 | Conservate, annulla normale con verifica del target 0 °C; tempo attivo e stima residuo | Override live, spool management, upload SD, coda lavori, storico |
+| Installazione | Linux desktop | Conservata: icona, menu, USB senza terminale; aggiunta NumPy | Pacchetto RPM/AppImage autosufficiente |
+| Hardware avanzato | Non supportato | Non aggiunto deliberatamente | Multi-estrusore, AMS/MMU, piano caldo, camera, mesh bed leveling, rete/camera: non richiesti dalla X1 originale |
+
+**Non è parità completa.** Blasfemia usa il motore di slicing PrusaSlicer CLI, ma espone solo valori convalidati per il profilo fissato alla X1. Le 54 opzioni sono effettivamente collegate alla configurazione del motore; non sono elementi decorativi. Alcune dipendono da altre opzioni (supporti, brim, ecc.). Le velocità di feature sono limitate dal massimo di stampa; infill 100% usa rettilineo. Il limite termico rimane 210 °C e la macchina va comunque verificata fisicamente.
+
+### Prossimi incrementi ragionevoli
+
+1. Anteprima 3D reale dei percorsi, modificatori per oggetto, layer variabili.
+2. Taglio e separazione della mesh, riparazione e verifica visiva di sbalzi.
+3. Calibrazioni guidate PLA e profili personalizzati di macchina/ugello con limiti espliciti.
+4. Coda lavori, storico, controllo live e trasferimento G-code su SD con protocollo verificato sull'AVR.
+
+L'integrazione SD e le modifiche al firmware non fanno parte di questo aggiornamento.

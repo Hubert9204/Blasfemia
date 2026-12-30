@@ -3,7 +3,9 @@
 Host di stampa 3D desktop Linux, dedicato alla Tronxy X1 con firmware **Marlin X1 Custom R1**.
 Nessun browser, servizio web, server remoto o scheda SD necessari. L'applicazione non modifica il firmware, non esegue homing o riscaldamento alla connessione.
 
-**Versione 0.3.0 — slicing STL integrato e stampa USB, 30 dicembre 2026.**
+**Versione 0.4.0 — preparazione multipla, 54 impostazioni, progetti e anteprima strato per strato, 30 dicembre 2026.**
+
+Vedi [GAP-ANALYSIS.md](GAP-ANALYSIS.md) per il confronto con Cura, PrusaSlicer e OrcaSlicer.
 
 ## Installazione su Nobara/Fedora (una sola volta)
 
@@ -17,7 +19,7 @@ Se hai già clonato il repository:
     git pull
     bash install.sh
 
-L'installer installa anche il pacchetto nativo `prusa-slicer`, se il suo motore CLI non è presente. **Non apre la sua interfaccia grafica:** Blasfemia lo usa soltanto come processo di slicing locale e isolato, senza browser e senza profili personali.
+L'installer verifica anche NumPy per la geometria 3D e installa `python3-numpy` se necessario. Installa inoltre il pacchetto nativo `prusa-slicer`, se il suo motore CLI non è presente. **Non apre la sua interfaccia grafica:** Blasfemia lo usa soltanto come processo di slicing locale e isolato, senza browser e senza profili personali.
 
 L'installer aggiunge Blasfemia al menu delle applicazioni KDE/GNOME con un'icona e una voce `.desktop` (`Terminal=false`). Dopo questa operazione **avvia Blasfemia dal menu**, non dal terminale: il launcher esegue direttamente Python con il modulo grafico. Mantieni la cartella del repository nella sua posizione; per spostarla, riesegui l'installer dal nuovo percorso. `run.sh` resta disponibile solo per sviluppo/diagnostica.
 
@@ -46,14 +48,18 @@ Il comportamento del pacchetto Fedora Printrun 2.0.0-rc8 e del motore PrusaSlice
 
 ## Uso
 
-### Preparazione di un modello
+### Preparazione di un piano
 
-1. Aprire Blasfemia dal menu del desktop. La scheda **Preparazione STL** funziona anche senza stampante collegata.
-2. Premere **Importa STL** (ASCII o binario). Vengono mostrate dimensioni e anteprima isometrica schematica del modello centrato nel piano.
-3. Modificare le impostazioni: altezza del primo strato e degli altri strati, riempimento, pareti, strati superiori/inferiori, temperature PLA, velocità, retrazione, ventola del pezzo, brim, supporti e scala uniforme. Il profilo è fissato a Tronxy X1 con ugello 0,4 mm, filamento 1,75 mm, volume 150 × 150 × 150 mm e piano non riscaldato. La ventola del dissipatore non è quella del pezzo e deve funzionare sempre.
-4. Premere **Esegui slicing**. Il motore genera G-code Marlin testuale in una cartella temporanea isolata, senza aprire PrusaSlicer e senza alterare l'STL né i suoi profili. La verifica controlla anche le coordinate XYZ del G-code generato e i limiti di temperatura. Il modello non viene riparato preventivamente da Blasfemia; eventuali problemi geometrici sono gestiti o segnalati dal motore esterno.
-5. Vengono visualizzati il numero di strati, la stima di tempo/filamento, l'anteprima schematica del percorso XY e il G-code pronto nella scheda stampa. Se cambiano le impostazioni o il modello, il risultato precedente viene invalidato: bisogna eseguire nuovamente lo slicing.
-6. **Esporta G-code** salva un file `.gcode` nella destinazione scelta; **Stampa via USB** passa alla schermata di controllo e, soltanto dopo connessione e conferma delle verifiche fisiche, può avviare lo stesso lavoro. L'esportazione non richiede la stampante.
+1. Aprire Blasfemia dal menu del desktop. **Preparazione e slicing** funziona anche senza stampante collegata.
+2. **Importa modelli** permette di selezionare più STL ASCII/binari, OBJ e 3MF core. Nei 3MF si importano soltanto mesh, unità e trasformazioni dei componenti; niente profili macchina, G-code o impostazioni esterne. Gli oggetti vengono riposizionati sul piano.
+3. Selezionare un oggetto nella lista. Usare **Disponi**, **Duplica**, **Elimina**, **Adatta** (riduce se troppo grande e centra) oppure modificare X/Y, scala, rotazione XYZ e specchiatura e premere **Applica**. Nella vista dall'alto si trascinano gli oggetti; nella vista 3D si ruota la camera. Clic destro su una faccia visibile per appoggiarla al piano (se la faccia è una superficie d'appoggio valida).
+4. Scegliere uno dei quattro profili PLA (Equilibrato, Dettaglio, Rapido, Resistente), oppure configurare le 54 impostazioni nelle schede **Qualità, Velocità, Materiale, Supporti**. I controlli scorrono verticalmente. **Salva preset** salva le impostazioni in `~/.config/blasfemia/profiles.json` (o XDG_CONFIG_HOME). Tutti i preset sono proposte iniziali da calibrare, non profili collaudati sulla stampante reale.
+5. Con **Salva** / **Apri progetto** si conserva il piano con tutte le geometrie, trasformazioni e impostazioni in un archivio locale `.blasfemia` autonomo. Lo slicing non è salvato nel progetto e si rigenera all'apertura.
+6. Premere **Esegui slicing**. Il motore genera G-code Marlin testuale in una directory temporanea isolata, senza aprire PrusaSlicer né modificare i file originali. Se gli oggetti o i margini non entrano nel piano o si sovrappongono, la generazione viene bloccata. Si controllano anche coordinate XYZ e temperatura del G-code generato.
+7. La modalità **Strati** mostra i percorsi effettivi del G-code, con slider Z e colori per pareti, riempimento, superfici solide, supporti, adesione e viaggi facoltativi. Risultati: numero strati, tempo stimato, lunghezza e massa filamento, costo del materiale (se impostato il prezzo al kg). È una stima del motore, non una verifica del risultato fisico.
+8. **Esporta G-code** salva un file; **Stampa via USB** usa lo stesso risultato dopo connessione e conferma delle verifiche fisiche. Modificare impostazioni, geometrie o posizione invalida il G-code precedente e richiede un nuovo slicing.
+
+Il profilo è fissato a Tronxy X1 con ugello 0,4 mm, filamento 1,75 mm, volume 150 × 150 × 150 mm e piano non riscaldato. Max target 210 °C. La ventola del dissipatore non è quella del pezzo e deve funzionare sempre. Gli strumenti di trasformazione operano sulla geometria completa, anche se la visualizzazione semplifica modelli molto grandi. Il posizionamento automatico e la collisione usano rettangoli conservativi, non un algoritmo di nesting sofisticato.
 
 La prima prova reale consigliata è un modello piccolo. I valori iniziali sono conservativi, non sostituiscono le calibrazioni della singola macchina.
 
@@ -64,16 +70,17 @@ La prima prova reale consigliata è un modello piccolo. I valori iniziali sono c
 3. Il controllo manuale permette home XYZ, piccoli jog, target hotend entro 0-210 °C e spegnimento del riscaldatore. I jog richiedono un home comandato dall'app. Nessun movimento è automatico alla connessione.
 4. Caricare il risultato della preparazione oppure un G-code Marlin affidabile con **Apri G-code**. Il file originale resta invariato; il job aggiunge M400 e M104 S0 in coda.
 5. Premere **Stampa via USB** e confermare. Si può sospendere il flusso e riprenderlo; la pausa non ferma istantaneamente i movimenti già accodati e mantiene il riscaldamento. Non muovere la stampante durante la pausa. Non sospendere il PC.
-6. In emergenza usare **ARRESTO M112**, che tenta di interrompere il firmware via seriale anche senza attendere l'ack e disconnette l'app. Il riavvio della stampante sarà richiesto. **Tenere sempre accessibile l'interruttore fisico**; se il comando non arriva, spegnere la macchina. Non lasciare la stampante incustodita.
+6. **Annulla stampa** interrompe l'invio del lavoro, attende i movimenti già pianificati e chiede lo spegnimento dell'ugello; attende una risposta con target 0 °C. Non è un arresto istantaneo, specialmente durante un comando di attesa temperatura. Non riprende il lavoro annullato.
+7. In emergenza usare **ARRESTO M112**, che tenta di interrompere il firmware via seriale anche senza attendere l'ack e disconnette l'app. Il riavvio della stampante sarà richiesto. **Tenere sempre accessibile l'interruttore fisico**; se il comando non arriva, spegnere la macchina. Non lasciare la stampante incustodita.
 
 ### Protezioni e limiti del profilo
 
-- Il profilo v0.3 limita il target a 210 °C, non una certificazione del limite fisico dell'hotend. Non utilizzare valori superiori alla temperatura ammessa dai componenti effettivi. Le protezioni termiche del firmware restano attive.
+- Il profilo limita il target a 210 °C, non una certificazione del limite fisico dell'hotend. Non utilizzare valori superiori alla temperatura ammessa dai componenti effettivi. Le protezioni termiche del firmware restano attive.
 - La prevalidazione rifiuta alcuni comandi incompatibili/pericolosi, temperature del bed non nulle, comandi EEPROM/firmware, parametri velocità/accelerazione superiori a quelli R1 e righe troppo lunghe. **Non è un validatore completo del G-code**, non controlla ogni parametro né garantisce assenza di collisioni. Usare solo file affidabili e generati per la propria stampante.
 - Se il file viene rifiutato per M201/M203/M204, disattivare l'emissione dei limiti macchina da parte dello slicer o impostarli a X/Y max 80 mm/s, Z 2, E 25; accelerazioni X/Y 400, Z 40, E 1000; stampa 250, retrazione 1000, viaggio 400 mm/s².
-- La console v0.3 accetta comandi diagnostici M105, M115, M114, M119, M503, M27, M20 e M21, non arbitrari comandi di riscaldamento/movimento. L'interfaccia offre controlli dedicati.
-- La percentuale indica l'avanzamento delle righe inviate, non il tempo residuo. Anteprima XY semplificata, non rendering 3D.
-- Lo slicer supporta un STL alla volta, scala uniforme e profilo PLA X1. Non include ancora rotazione dell'oggetto, piatti multipli, editing della mesh, supporti dipinti, preview 3D interattiva a strati o invio su SD. La stampa via USB richiede che il PC resti acceso; nessuna ripresa dopo blackout.
+- La console accetta comandi diagnostici M105, M115, M114, M119, M503, M27, M20 e M21, non arbitrari comandi di riscaldamento/movimento. L'interfaccia offre controlli dedicati.
+- La percentuale indica le righe inviate. Il tempo attivo e il residuo indicativo (estrapolato dal ritmo di invio, non dal tempo fisico dei movimenti) sono separati dalla stima del motore. La pausa non conta nel tempo attivo.
+- Il piano singolo supporta fino a 24 oggetti e 2 milioni di triangoli totali. Non supporta STL oltre 100 MB, OBJ con facce oltre quattro vertici, 3MF con componenti esterni né XML geometrico oltre 30 MB. La preview degli strati è XY (non rendering volumetrico), limitata a 1,5 milioni di segmenti e campionata per visualizzazione. Non include ancora STEP/AMF/SVG, piani multipli, taglio/riparazione manuale mesh, supporti dipinti, layer variabili, modificatori per oggetto, streaming 3D animato, invio su SD. La stampa via USB richiede il PC acceso; nessuna ripresa dopo blackout.
 - Il rilevamento guasti e M112 software **non sostituiscono** le protezioni fisiche e l'interruttore di alimentazione.
 
 ## Test
@@ -84,7 +91,7 @@ Per verificare con le dipendenze isolate:
 
     .venv/bin/python -m unittest discover -s tests -v
 
-I test utilizzano una porta PTY Linux e il vero motore printcore, con firmware simulato; nessun comando viene inviato alla stampante. Coprono handshake, G-code, controllo dei limiti, checksum e resend, pausa/ripresa, terminazione M400/M104 S0, M112 e controllo preventivo. Il risultato effettivo è in TEST-REPORT.md.
+I test utilizzano una porta PTY Linux e il vero motore printcore, con firmware simulato; nessun comando viene inviato alla stampante. Coprono handshake, G-code, controllo dei limiti, checksum e resend, pausa/ripresa, terminazione M400/M104 S0, M112 e controllo preventivo. Il risultato effettivo è in TEST-REPORT.md. Con `DISPLAY` e un motore CLI disponibile viene eseguito anche il test grafico Tk. I test reali di slicing sono saltati se il motore non è disponibile.
 
 **Non ancora collaudato sulla Tronxy reale.** Il primo test sul PC deve essere solo una connessione a freddo e diagnostica M105/M115/M119; movimento e stampa soltanto dopo i controlli fisici.
 

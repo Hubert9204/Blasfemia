@@ -109,6 +109,23 @@ class Integration(unittest.TestCase):
             self.assertTrue(any("M400" in x for x in self.virtual.numbered))
             self.assertTrue(any("M104 S0" in x for x in self.virtual.numbered))
             self.assertEqual(self.virtual.target,0)
+    def test_cancel_verifies_target_zero(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"cancel.gcode";p.write_text("G90\nM104 S200\n"+"\n".join(f"G1 X{i%100} Y5 F600" for i in range(250)))
+            self.c.request("start",load_job(p),True)
+            wait_until(lambda:self.c.state=="printing" and self.virtual.target==200 and len(self.virtual.numbered)>8)
+            self.c.request("cancel")
+            wait_until(lambda:self.c.state=="ready",15)
+            self.assertEqual(self.virtual.target,0)
+            self.assertIn("M400",self.virtual.commands)
+            self.assertIn("M104 S0",self.virtual.commands)
+            self.assertNotIn("M112",self.virtual.commands)
+            self.assertLess(len(self.virtual.numbered),250)
+            p.write_text("G90\nG1 X5 Y5 F600\n")
+            self.c.request("start",load_job(p),True)
+            wait_until(lambda:self.c.state in ("printing","finishing"))
+            wait_until(lambda:self.c.state=="ready",15)
+            self.assertEqual(self.virtual.target,0)
     def test_emergency(self):
         self.c.request("stop")
         wait_until(lambda:self.c.state=="stopped" and self.c.core is None)

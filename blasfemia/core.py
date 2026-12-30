@@ -158,6 +158,8 @@ class Controller:
         self.connect_detail = None
         self.last_poll = 0.
         self.last_progress = 0.
+        self.cancel_sent = False
+        self.cancel_started = 0.0
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
 
@@ -188,7 +190,7 @@ class Controller:
             if not self.confirmed:
                 self.connect_problem = "Firmware non compatibile: è richiesto Tronxy X1 Custom R1."
                 self.emit("log", self.connect_problem)
-        if self.state in {"printing","paused"} and line == "start":
+        if self.state in {"printing","paused","cancelling","finishing"} and line == "start":
             self.emit("error","Reset della stampante durante la stampa")
             self.fault.set()
         if FATAL.search(line):
@@ -196,6 +198,8 @@ class Controller:
             self.fault.set()
 
     def _sendcb(self, line, _parsed=None):
+        if self.state == "cancelling" and line.strip() == "M104 S0":
+            self.cancel_sent = True
         if line.startswith("N") and self.state in {"printing","paused"}:
             return
         self.emit("tx",line)
@@ -259,7 +263,7 @@ class Controller:
                 self._tick()
             except Exception as exc:
                 self.emit("error",str(exc))
-                if self.state in {"printing","paused"}:
+                if self.state in {"printing","paused","cancelling","finishing"}:
                     self.fault.set()
         if self.core:
             self._disconnect()
@@ -299,13 +303,13 @@ class Controller:
                 self._connection_failed(connection_message(exc))
         elif name == "stop": self._emergency("Arresto richiesto")
         elif name == "disconnect":
-            if self.state in {"printing","paused","finishing"} or (self.last_temp and self.last_temp[1] > 0):
+            if self.state in {"printing","paused","finishing","cancelling"} or (self.last_temp and self.last_temp[1] > 0):
                 self._emergency("Disconnessione richiesta durante attività")
             else:
                 self._disconnect()
                 self.status("disconnected")
         elif name == "close":
-            if self.state in {"printing","paused","finishing"} or (self.last_temp and self.last_temp[1] > 0):
+            if self.state in {"printing","paused","finishing","cancelling"} or (self.last_temp and self.last_temp[1] > 0):
                 self._emergency("Chiusura durante attività")
             self.stopping.set()
         elif name == "start":
@@ -332,6 +336,18 @@ class Controller:
                 self.finished.clear()
                 self.status("printing")
                 self.core.resume()
+        elif name == "cancel":
+            if self.state not in {"printing","paused"}:return
+            self.status("cancelling")
+            self.cancel_sent=False;self.cancel_started=time.monotonic()
+            # Stop feeding the print queue. Do not park or issue new motion.
+            # M400 waits for any already planned moves. An active blocking
+            # heat-up can delay these commands; M112 stays available.
+            self.core.cancelprint()
+            self.finished.clear();self.last_temp=None
+            self.core.send_now("M400")
+            self.core.send_now("M104 S0")
+            self.core.send_now("M105")
         elif name == "command":
             if self.state != "ready": raise RuntimeError("Controllo manuale solo a stampante pronta")
             commands, verified = args
@@ -359,15 +375,15 @@ class Controller:
             elif now-self.connect_time>25:
                 self._connection_failed("La stampante non risponde. Controlla che sia accesa e che usi il firmware Custom R1.")
                 return
-        if self.state in {"ready","printing","paused","finishing"} and c.read_thread is not None and not c.read_thread.is_alive():
+        if self.state in {"ready","printing","paused","finishing","cancelling"} and c.read_thread is not None and not c.read_thread.is_alive():
             self.fault.set()
             return
-        if self.state in {"ready","printing","paused","finishing"} and now-self.last_poll>=2.:
+        if self.state in {"ready","printing","paused","finishing","cancelling"} and now-self.last_poll>=2.:
             # One request only; never build a backlog while M109 blocks.
             if c.priqueue.empty() and (self.state != "printing" or c.clear):
                 c.send_now("M105")
             self.last_poll=now
-        if self.state in {"ready","paused","finishing"} and self.last_temp and self.last_temp[1] > 0 and now-self.last_rx>30:
+        if self.state in {"ready","paused","finishing","cancelling"} and self.last_temp and self.last_temp[1] > 0 and now-self.last_rx>30:
             self.fault.set()
         if self.state == "printing":
             if not c.online:
@@ -390,6 +406,13 @@ class Controller:
                     self.fault.set()
             # M109 may wait several minutes; firmware reports heatup progress.
             if now-self.last_rx>60: self.fault.set()
+        elif self.state == "cancelling":
+            if self.cancel_sent and self.last_temp and self.last_temp[1]==0 and c.priqueue.empty():
+                self.status("ready")
+                self.emit("cancelled",(self.sent,self.total))
+                self.emit("log","Stampa annullata: target hotend verificato a 0 °C.")
+            elif now-self.cancel_started>120 or now-self.last_rx>60:
+                self.fault.set()
         elif self.state == "finishing":
             if self.last_temp and self.last_temp[1]==0:
                 self.status("ready")

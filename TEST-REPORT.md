@@ -39,3 +39,20 @@ La prima prova reale resta la sola connessione a freddo; i controlli fisici e le
 - Slicing reale di cubo 2 mm, trasmissione del G-code risultante attraverso il vero Printcore a Marlin simulato su PTY, resend/checksum elaborati, fine stampa con target a zero. Il simulatore non riscalda e non muove hardware.
 - Prova GUI con Xvfb (finestra Tk reale): invocazione pulsanti Importa STL, Esegui slicing, Esporta G-code e Stampa via USB; file esportato verificato byte per byte; caricamento automatico nel controllo stampa; cambiamento impostazioni invalida il risultato precedente. Controllo visivo e geometrico dei pulsanti a 1180×820 e 950×700.
 - Non ancora collaudati: motore RPM Fedora/Nobara 2.9.6, GUI KDE sulla macchina dell'utente, stampa fisica e calibrazioni X1. Anteprima schematica, STL singolo, supporti automatici; niente posizionamento libero o preview 3D per strato in questa versione.
+
+# Test Blasfemia 0.4.0 — riduzione gap slicing e desktop
+
+30 dicembre 2026 — Debian Linux, Python 3.12.16, NumPy 2.3.5, Printrun 2.2.0, pyserial 3.5, PrusaSlicer CLI ufficiale 2.8.1 (AppImage estratta) e Xvfb 21.1.16.
+
+**39 test superati, 0 falliti, 0 saltati, in 17,819 s** (suite finale con display virtuale e motore reale).
+
+- Regressioni 0.1–0.3: caricamento/validazione G-code, handshake, checksum/resend, pausa/ripresa, M112, gate di sicurezza, launcher e slicing reale.
+- Geometria: STL ASCII/binario, OBJ, 3MF con unità e componenti, esclusione dei dati di configurazione 3MF, rifiuto entità XML, trasformazioni sulla mesh completa, appoggio di 12 facce di un cubo ruotato, adattamento, disposizione e rifiuto delle sovrapposizioni.
+- Progetto portabile: round trip di geometrie/trasformazioni/impostazioni, rifiuto di profili fuori limite; preset personali convalidati.
+- Slicing reale di due cubi in XY distinti: 40 strati, presenza di percorsi a X < 40 e X > 100, ruolo riempimento/parete, stima massa e costo.
+- Slicing reale di una geometria a sbalzo con supporti grid/snug/organic e opzioni avanzate attive: 34/33/39 strati con percorsi di supporto rispettivamente. Il motore genera G-code Marlin valido rispetto al profilo controllato. I risultati geometrici non sono una prova fisica di aderenza o qualità.
+- GUI Tk reale su Xvfb: importazione multipla, rotazione, trascinamento dall'alto, duplica/elimina, disposizione, preset Dettaglio, salvataggio e riapertura progetto, slicing reale con 124 strati, selezione strato 20, esportazione G-code, invalidazione dopo modifiche, accessibilità dei pulsanti a 1180×820 e 1020×760 (compreso Annulla stampa).
+- Monitor USB: nuovo test PTY di annullamento dopo avvio e target 200 °C, effettivi M400/M104 S0, verifica del target zero, nessun M112, nuovo lavoro avviabile senza reset nel simulatore.
+- Sintassi Python/shell e diff check.
+
+**Non verificati**: stampa fisica, adesione sul piano della X1, calibratura dei preset, interfaccia grafica sul PC Nobara e specifiche versioni RPM locali di Printrun/PrusaSlicer. I test su display virtuale non simulano gli effetti della GPU/Wayland del PC dell'utente; il firmware PTY non emula la fisica. Resta obbligatoria la verifica controllata su stampante reale. L'anteprima è schematica e limitata, non garantisce assenza di collisioni.

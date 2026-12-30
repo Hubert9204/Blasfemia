@@ -4,11 +4,11 @@ cd "$(dirname -- "$0")"
 if [[ $EUID -eq 0 ]]; then echo "Avvia l'installazione come utente normale (senza sudo)."; exit 1; fi
 PY=python3
 if [[ -x .venv/bin/python ]]; then PY=.venv/bin/python; fi
-if ! "$PY" -c 'import tkinter; from printrun.printcore import printcore; from serial.tools import list_ports' >/dev/null 2>&1; then
+if ! "$PY" -c 'import tkinter, numpy; from printrun.printcore import printcore; from serial.tools import list_ports' >/dev/null 2>&1; then
     echo "Installazione dipendenze su Fedora/Nobara..."
-    sudo dnf install python3-tkinter printrun python3-pyserial
+    sudo dnf install python3-tkinter printrun python3-pyserial python3-numpy
     PY=python3
-    "$PY" -c 'import tkinter; from printrun.printcore import printcore; from serial.tools import list_ports'
+    "$PY" -c 'import tkinter, numpy; from printrun.printcore import printcore; from serial.tools import list_ports'
 fi
 # Blasfemia calls only the local CLI engine, never the PrusaSlicer GUI.
 if ! "$PY" -c 'from blasfemia.slicer import find_engine; assert find_engine()' >/dev/null 2>&1; then

@@ -2,6 +2,7 @@
 import collections
 import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
@@ -17,7 +18,7 @@ class App:
         self.icon = tk.PhotoImage(file=str(Path(__file__).parent / "assets" / "blasfemia.png"))
         self.root.iconphoto(True, self.icon)
         self.root.geometry("1180x820")
-        self.root.minsize(950,700)
+        self.root.minsize(1020,760)
         self.root.configure(bg=BG)
         self.controller=Controller()
         self.state="disconnected"
@@ -34,6 +35,9 @@ class App:
         self.temperature=tk.StringVar(value="— / — °C")
         self.progress=tk.StringVar(value="0 / 0")
         self.progress_value=tk.DoubleVar(value=0)
+        self.time_info=tk.StringVar(value="Tempo —")
+        self.elapsed=0.;self.running_since=None;self.print_started=False
+        self.print_done=0;self.print_total=0
         self.target=tk.StringVar(value="200")
         self.step=tk.StringVar(value="1")
         self.command=tk.StringVar()
@@ -44,6 +48,7 @@ class App:
         self.refresh_ports()
         self.update_buttons()
         self.root.after(70,self.drain)
+        self.root.after(1000,self.update_time)
         self.root.after(1500,self.watch_ports)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
 
@@ -61,6 +66,7 @@ class App:
         s.configure("Temp.TLabel",font=("Sans",24,"bold"),background=PANEL,foreground=GREEN)
         s.configure("TButton",background="#354150",foreground=TEXT,padding=(11,6),borderwidth=0)
         s.map("TButton",background=[("active","#46566a"),("disabled","#282e38")],foreground=[("disabled","#73808e")])
+        s.configure("Jog.TButton",padding=(5,4),width=0)
         s.configure("Primary.TButton",background="#357d69",foreground="white")
         s.map("Primary.TButton",background=[("active","#449981"),("disabled","#282e38")])
         s.configure("Stop.TButton",background="#a83c49",foreground="white")
@@ -96,7 +102,7 @@ class App:
         self.notebook=ttk.Notebook(self.root);self.notebook.pack(fill="both",expand=True,padx=12,pady=(0,12))
         self.monitor_tab=ttk.Frame(self.notebook)
         self.prepare_panel=PreparePanel(self.notebook,self.accept_job,self.invalidate_sliced,self.start_sliced,self.show_monitor,self.note)
-        self.notebook.add(self.prepare_panel,text="Preparazione STL")
+        self.notebook.add(self.prepare_panel,text="Preparazione e slicing")
         self.notebook.add(self.monitor_tab,text="Controllo e stampa")
         main=ttk.Frame(self.monitor_tab,padding=(10,8,10,10));main.pack(fill="both",expand=True)
         main.columnconfigure(0,weight=3);main.columnconfigure(1,weight=2);main.rowconfigure(0,weight=1);main.rowconfigure(1,weight=0)
@@ -111,10 +117,13 @@ class App:
         self.preview.bind("<Configure>",lambda _:self.draw_preview())
         ttk.Progressbar(left,variable=self.progress_value,maximum=100).pack(fill="x",pady=(12,3))
         ttk.Label(left,textvariable=self.progress,style="Card.TLabel").pack(anchor="w")
+        ttk.Label(left,textvariable=self.time_info,style="Card.TLabel").pack(anchor="w")
         row=ttk.Frame(left,style="Card.TFrame");row.pack(fill="x",pady=(8,0))
-        self.btn(row,"Stampa via USB",self.start,"start","Primary.TButton").pack(side="left",padx=(0,5))
-        self.btn(row,"Pausa",lambda:self.controller.request("pause"),"pause").pack(side="left",padx=5)
-        self.btn(row,"Riprendi",lambda:self.controller.request("resume"),"resume").pack(side="left",padx=5)
+        row.columnconfigure(0,weight=1);row.columnconfigure(1,weight=1)
+        self.btn(row,"Stampa via USB",self.start,"start","Primary.TButton").grid(row=0,column=0,sticky="ew",padx=(0,3),pady=2)
+        self.btn(row,"Annulla stampa",self.cancel_print,"cancel_print").grid(row=0,column=1,sticky="ew",padx=(3,0),pady=2)
+        self.btn(row,"Pausa",lambda:self.controller.request("pause"),"pause").grid(row=1,column=0,sticky="ew",padx=(0,3),pady=2)
+        self.btn(row,"Riprendi",lambda:self.controller.request("resume"),"resume").grid(row=1,column=1,sticky="ew",padx=(3,0),pady=2)
         right=ttk.Frame(main,style="Card.TFrame",padding=14);right.grid(row=0,column=1,sticky="nsew",pady=(0,8))
         ttk.Label(right,text="Hotend",style="Heading.TLabel").pack(anchor="w")
         ttk.Label(right,textvariable=self.temperature,style="Temp.TLabel").pack(anchor="w",pady=(5,3))
@@ -135,7 +144,7 @@ class App:
         for axis in "XYZ":
             for sign in (-1,1):
                 key=f"jog{axis}{sign}"
-                self.btn(r,f"{axis}{'−' if sign<0 else '+'}",lambda a=axis,s=sign:self.jog(a,s),key).pack(side="left",padx=2,expand=True,fill="x")
+                self.btn(r,f"{axis}{'−' if sign<0 else '+'}",lambda a=axis,s=sign:self.jog(a,s),key,"Jog.TButton").pack(side="left",padx=2,expand=True,fill="x")
         bottom=ttk.Frame(main,style="Card.TFrame",padding=12);bottom.grid(row=1,column=0,columnspan=2,sticky="nsew")
         self.diagnostics_panel=bottom
         ttk.Label(bottom,text="Console diagnostica",style="Heading.TLabel").pack(anchor="w")
@@ -221,12 +230,13 @@ class App:
     def console(self):
         cmd=self.command.get().strip().upper()
         if cmd not in ALLOWED_CONSOLE:
-            self.note("Console v0.1: comandi diagnostici: "+", ".join(sorted(ALLOWED_CONSOLE)));return
+            self.note("Comandi diagnostici: "+", ".join(sorted(ALLOWED_CONSOLE)));return
         self.manual([cmd]);self.command.set("")
 
     def accept_job(self,job):
         self.job=job;self.loading=False;self.filename.set(f"{job.path.name} • {len(job.lines):,} comandi")
         self.progress.set(f"0 / {len(job.lines):,}");self.progress_value.set(0)
+        self.time_info.set("Tempo —");self.print_started=False;self.elapsed=0.;self.running_since=None;self.print_done=0;self.print_total=0
         self.draw_preview();self.update_buttons()
 
     def invalidate_sliced(self,job):
@@ -235,7 +245,7 @@ class App:
             if hasattr(self,"preview"):self.draw_preview();self.update_buttons()
 
     def start_sliced(self,job):
-        if self.state in ("printing","paused","finishing"):return
+        if self.state in ("printing","paused","finishing","cancelling"):return
         self.accept_job(job);self.show_monitor()
         if self.state!="ready":
             messagebox.showinfo("Stampa USB","G-code pronto. Connetti la stampante, quindi avvia la stampa.");return
@@ -261,8 +271,29 @@ class App:
         if not messagebox.askyesno("Avvia stampa",f"Stampare {self.job.path.name}?\nVerifica che il file sia per X1 0,4 mm, il piano sia libero e resta presente."):
             return
         self.progress_value.set(0);self.homed=False;self.home_pending=False
+        self.elapsed=0.;self.running_since=None;self.print_started=False;self.print_done=0;self.print_total=len(self.job.lines)
         self.controller.request("start",self.job,self.checked.get())
         self.update_buttons()
+
+    def cancel_print(self):
+        if self.state not in ("printing","paused"):return
+        if messagebox.askyesno("Annulla stampa","Interrompere il lavoro? I movimenti già accodati possono terminare prima dello spegnimento dell’ugello. Per un arresto immediato usa M112."):
+            self.controller.request("cancel")
+
+    @staticmethod
+    def duration(seconds):
+        n=max(0,int(seconds));h,n=divmod(n,3600);m,n=divmod(n,60)
+        return f"{h:02d}:{m:02d}:{n:02d}"
+
+    def update_time(self):
+        if self.print_started:
+            elapsed=self.elapsed+(time.monotonic()-self.running_since if self.running_since is not None else 0)
+            running=self.state in ("printing","paused","finishing")
+            eta="—"
+            if running and self.print_total and elapsed>30 and self.print_done>=.05*self.print_total:
+                eta=self.duration(elapsed*max(0,self.print_total-self.print_done)/self.print_done)
+            self.time_info.set(f"Tempo attivo {self.duration(elapsed)}"+(f"  •  Residuo indicativo {eta}" if running else ""))
+        self.root.after(1000,self.update_time)
 
     def emergency(self):
         # No confirmation delay. Hardware switch remains essential.
@@ -278,14 +309,14 @@ class App:
 
     def update_buttons(self):
         ready=self.state=="ready"
-        busy=self.state in ("printing","paused","finishing")
+        busy=self.state in ("printing","paused","finishing","cancelling")
         offline=self.state in ("disconnected","stopped")
         checked=self.checked.get()
         enable={
            "refresh":offline,"connect":offline,"disconnect":not offline,
            "stop":not offline,"open":not busy and not self.loading,
            "start":ready and checked and self.job is not None and not self.loading and not self.home_pending,
-           "pause":self.state=="printing","resume":self.state=="paused",
+           "pause":self.state=="printing","resume":self.state=="paused","cancel_print":self.state in ("printing","paused"),
            "heat":ready and checked,"cool":ready,"home":ready and checked and not self.home_pending,
            "console":ready,"endstops":ready,"check_endstops":ready}
         for axis in "XYZ":
@@ -299,8 +330,13 @@ class App:
             try:kind,data=self.controller.events.get_nowait()
             except queue.Empty:break
             if kind=="state":
+                now=time.monotonic()
+                if self.running_since is not None and data!="printing":
+                    self.elapsed+=now-self.running_since;self.running_since=None
+                if data=="printing" and self.running_since is None:
+                    self.print_started=True;self.running_since=now
                 self.state=data
-                self.status.set({"disconnected":"Disconnessa","connecting":"Connessione…","ready":"Pronta","printing":"In stampa","paused":"In pausa","finishing":"Fine stampa • verifica","stopped":"ARRESTATA • riavvio richiesto"}[data])
+                self.status.set({"disconnected":"Disconnessa","connecting":"Connessione…","ready":"Pronta","printing":"In stampa","paused":"In pausa","finishing":"Fine stampa • verifica","cancelling":"Annullamento • raffreddamento","stopped":"ARRESTATA • riavvio richiesto"}[data])
                 if data in ("disconnected","stopped"):
                     self.checked.set(False);self.homed=False;self.home_pending=False
                     self.temp=(None,None);self.temperature.set("— / — °C")
@@ -314,7 +350,11 @@ class App:
                 self.temp=data;self.history.append(data)
                 self.temperature.set(f"{data[0]:.1f} / {data[1]:.0f} °C");self.draw_graph()
             elif kind=="progress":
-                done,total=data;self.progress_value.set(100*done/max(total,1));self.progress.set(f"{done:,} / {total:,} righe inviate")
+                done,total=data;self.print_done=done;self.print_total=total
+                pct=100*done/max(total,1);self.progress_value.set(pct);self.progress.set(f"{pct:.1f}% • {done:,} / {total:,} righe inviate")
+            elif kind=="cancelled":
+                self.progress.set("Stampa annullata • target hotend 0 °C")
+                self.note("Stampa annullata; attendere il raffreddamento fisico.")
             elif kind=="job":
                 self.accept_job(data)
             elif kind=="job_error":
@@ -356,7 +396,7 @@ class App:
         c.create_text(w-5,6,text="Misurata / target",anchor="ne",fill=MUTED,font=("Sans",8))
 
     def close(self):
-        active=self.state in ("printing","paused","finishing") or (self.temp[1] or 0)>0
+        active=self.state in ("printing","paused","finishing","cancelling") or (self.temp[1] or 0)>0
         if active and not messagebox.askyesno("Chiudi","La stampante è attiva. Inviare M112 e chiudere?"):
             return
         self.prepare_panel.shutdown()

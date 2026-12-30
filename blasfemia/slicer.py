@@ -127,6 +127,45 @@ class Settings:
     brim: float = 3
     support: bool = False
     scale: float = 100
+    infill_pattern: str = 'gyroid'
+    seam: str = 'aligned'
+    wall_generator: str = 'arachne'
+    extrusion_width: float = .45
+    flow: float = 100
+    first_speed: float = 18
+    outer_speed: float = 25
+    infill_speed: float = 35
+    z_hop: float = 0
+    wipe: bool = False
+    support_style: str = 'grid'
+    support_threshold: int = 0
+    support_gap: float = .2
+    support_spacing: float = 2.5
+    support_buildplate_only: bool = False
+    skirts: int = 0
+    skirt_distance: float = 6
+    ironing: bool = False
+    price_kg: float = 0
+    density: float = 1.24
+    top_pattern: str = 'monotonic'
+    bottom_pattern: str = 'monotonic'
+    fill_angle: int = 45
+    infill_overlap: int = 25
+    elephant_foot: float = 0
+    xy_comp: float = 0
+    outer_first: bool = False
+    extra_perimeters: bool = False
+    avoid_crossing: bool = False
+    retract_min_travel: float = 2
+    retract_crossing_only: bool = False
+    bridge_speed: float = 25
+    bridge_flow: int = 100
+    min_layer_time: int = 5
+    volumetric_limit: float = 6
+    support_interface_layers: int = 3
+    support_interface_spacing: float = 0
+    brim_type: str = 'outer_only'
+    brim_gap: float = 0
 
     def validate(self, mesh: Mesh | None = None):
         ranges = {
@@ -139,17 +178,43 @@ class Settings:
             'retraction': (0, 6.5, 'Retrazione'), 'retract_speed': (5, 25, 'Velocità retrazione'),
             'fan': (0, 100, 'Ventola pezzo'), 'brim': (0, 10, 'Brim'), 'scale': (1, 500, 'Scala'),
         }
-        integers = {'infill','walls','top_layers','bottom_layers','temperature','first_temperature','fan'}
+        ranges.update({
+            'extrusion_width':(.35,.6,'Larghezza linea'), 'flow':(80,120,'Flusso'),
+            'first_speed':(5,30,'Velocità primo strato'), 'outer_speed':(10,45,'Parete esterna'),
+            'infill_speed':(10,60,'Velocità riempimento'), 'z_hop':(0,1,'Sollevamento Z'),
+            'support_threshold':(0,80,'Angolo supporti'), 'support_gap':(.1,.4,'Distanza Z supporti'),
+            'support_spacing':(1,8,'Spaziatura supporti'), 'skirts':(0,3,'Linee skirt'),
+            'skirt_distance':(1,10,'Distanza skirt'), 'price_kg':(0,1000,'Costo kg'),
+            'density':(.5,2,'Densità filamento'),
+            'fill_angle':(0,360,'Angolo riempimento'),'infill_overlap':(0,50,'Sovrapposizione riempimento'),
+            'elephant_foot':(0,.4,'Compensazione primo strato'),'xy_comp':(-.4,.4,'Compensazione XY'),
+            'retract_min_travel':(0,10,'Viaggio minimo retrazione'),'bridge_speed':(10,40,'Velocità ponti'),
+            'bridge_flow':(70,110,'Flusso ponti'),'min_layer_time':(0,60,'Tempo minimo strato'),
+            'volumetric_limit':(1,6,'Flusso volumetrico massimo'),
+            'support_interface_layers':(0,6,'Strati interfaccia supporti'),'support_interface_spacing':(0,2,'Spaziatura interfaccia'),
+            'brim_gap':(0,.4,'Distanza brim'),
+        })
+        integers = {'fill_angle','infill_overlap','bridge_flow','min_layer_time','support_interface_layers','support_threshold','skirts','infill','walls','top_layers','bottom_layers','temperature','first_temperature','fan'}
         for key,(low,high,label) in ranges.items():
             val = getattr(self,key)
             if isinstance(val,bool) or not isinstance(val,(int,float)) or not math.isfinite(val) or not low <= val <= high or (key in integers and int(val) != val):
                 raise ValueError(f"{label}: valore consentito {low:g}–{high:g}.")
-        if not isinstance(self.support,bool):
-            raise ValueError("Supporti: seleziona sì o no.")
+        for key in ('support','wipe','support_buildplate_only','ironing','outer_first','extra_perimeters','avoid_crossing','retract_crossing_only'):
+            if type(getattr(self,key)) is not bool:raise ValueError(f'{key}: seleziona sì o no.')
+        for key,choices in {
+            'infill_pattern':('gyroid','rectilinear','grid','honeycomb','cubic','triangles','concentric','lightning','adaptivecubic'),
+            'seam':('nearest','aligned','rear','random'), 'wall_generator':('classic','arachne'),
+            'support_style':('grid','snug','organic'),
+            'top_pattern':('rectilinear','monotonic','monotoniclines','concentric','hilbertcurve'),
+            'bottom_pattern':('rectilinear','monotonic','monotoniclines','concentric','hilbertcurve'),
+            'brim_type':('outer_only','inner_only','outer_and_inner')
+        }.items():
+            if getattr(self,key) not in choices:raise ValueError(f'{key}: opzione non valida.')
         if mesh:
             x,y,z = (d*self.scale/100 for d in mesh.dimensions)
-            margin = self.brim + (4 if self.support else 1)
-            if max(x,y)+2*margin > BED or z > BED:
+            from .scene import margin_for
+            margin = margin_for(self)
+            if max(x,y)+2*margin > BED or z+self.z_hop > BED:
                 raise ValueError("Il modello scalato, compresi brim e margine, non entra nel volume X1 (150 × 150 × 150 mm).")
         return self
 
@@ -160,31 +225,35 @@ def profile(settings: Settings) -> str:
     v = lambda x: f'{x:g}'
     cfg = {
         'printer_technology':'FFF', 'bed_shape':'0x0,150x0,150x150,0x150', 'max_print_height':'150',
-        'nozzle_diameter':'0.4', 'filament_diameter':'1.75', 'filament_type':'PLA','filament_density':'1.24',
+        'nozzle_diameter':'0.4', 'filament_diameter':'1.75', 'filament_type':'PLA','filament_density':v(s.density), 'filament_cost':v(s.price_kg),
         'printer_model':'', 'gcode_flavor':'marlin', 'binary_gcode':'0', 'gcode_label_objects':'disabled',
         'gcode_comments':'0', 'use_relative_e_distances':'0', 'use_volumetric_e':'0',
         'bed_temperature':'0', 'first_layer_bed_temperature':'0',
         'temperature':v(s.temperature), 'first_layer_temperature':v(s.first_temperature),
         'layer_height':v(s.layer), 'first_layer_height':v(s.first_layer),
-        'extrusion_width':'0.45', 'first_layer_extrusion_width':'0.45',
-        'fill_density':v(s.infill)+'%', 'fill_pattern':'gyroid' if s.infill < 100 else 'rectilinear',
+        'extrusion_width':v(s.extrusion_width), 'first_layer_extrusion_width':v(s.extrusion_width),
+        'fill_density':v(s.infill)+'%', 'fill_pattern':s.infill_pattern if s.infill < 100 else 'rectilinear', 'seam_position':s.seam, 'perimeter_generator':s.wall_generator, 'ironing':'1' if s.ironing else '0', 'ironing_speed':v(min(s.speed,15)),
+        'top_fill_pattern':s.top_pattern, 'bottom_fill_pattern':s.bottom_pattern,
+        'fill_angle':v(s.fill_angle),'infill_overlap':v(s.infill_overlap)+'%',
+        'elefant_foot_compensation':v(s.elephant_foot),'xy_size_compensation':v(s.xy_comp),
+        'external_perimeters_first':'1' if s.outer_first else '0','extra_perimeters':'1' if s.extra_perimeters else '0',
         'perimeters':v(s.walls), 'top_solid_layers':v(s.top_layers), 'bottom_solid_layers':v(s.bottom_layers),
-        'perimeter_speed':v(s.speed), 'external_perimeter_speed':v(min(s.speed,30)),
-        'small_perimeter_speed':v(min(s.speed,20)), 'infill_speed':v(s.speed),
+        'perimeter_speed':v(s.speed), 'external_perimeter_speed':v(min(s.speed,s.outer_speed)),
+        'small_perimeter_speed':v(min(s.speed,20)), 'infill_speed':v(min(s.speed,s.infill_speed)),
         'solid_infill_speed':v(min(s.speed,30)), 'top_solid_infill_speed':v(min(s.speed,25)),
-        'gap_fill_speed':v(min(s.speed,20)), 'bridge_speed':v(min(s.speed,25)),
-        'first_layer_speed':v(min(s.speed,18)), 'max_print_speed':v(s.speed),
+        'gap_fill_speed':v(min(s.speed,20)), 'bridge_speed':v(min(s.speed,s.bridge_speed)), 'bridge_flow_ratio':v(s.bridge_flow/100),
+        'first_layer_speed':v(min(s.speed,s.first_speed)), 'max_print_speed':v(s.speed),
         'travel_speed':v(s.travel), 'travel_speed_z':'2',
         'retract_length':v(s.retraction), 'retract_speed':v(s.retract_speed), 'deretract_speed':v(s.retract_speed),
-        'retract_lift':'0', 'use_firmware_retraction':'0', 'wipe':'0',
-        'filament_max_volumetric_speed':'6', 'extrusion_multiplier':'1',
+        'retract_lift':v(s.z_hop),'retract_before_travel':v(s.retract_min_travel),'only_retract_when_crossing_perimeters':'1' if s.retract_crossing_only else '0','avoid_crossing_perimeters':'1' if s.avoid_crossing else '0', 'use_firmware_retraction':'0', 'wipe':'1' if s.wipe else '0',
+        'filament_max_volumetric_speed':v(s.volumetric_limit), 'extrusion_multiplier':v(s.flow/100),
         'cooling':'1', 'fan_always_on':'1' if s.fan else '0', 'min_fan_speed':v(s.fan), 'max_fan_speed':v(s.fan),
         'bridge_fan_speed':v(s.fan), 'disable_fan_first_layers':'2', 'full_fan_speed_layer':'3',
-        'enable_dynamic_fan_speeds':'0', 'min_print_speed':'10',
-        'skirts':'0', 'brim_width':v(s.brim), 'brim_type':'outer_only',
+        'enable_dynamic_fan_speeds':'0', 'min_print_speed':'10','slowdown_below_layer_time':v(s.min_layer_time),
+        'skirts':v(s.skirts), 'skirt_distance':v(s.skirt_distance), 'brim_width':v(s.brim), 'brim_type':s.brim_type, 'brim_separation':v(s.brim_gap),
         'support_material':'1' if s.support else '0', 'support_material_auto':'1',
         'support_material_speed':v(min(s.speed,30)), 'support_material_interface_speed':'80%',
-        'support_material_contact_distance':'0.2', 'support_material_buildplate_only':'0',
+        'support_material_contact_distance':v(s.support_gap), 'support_material_buildplate_only':'1' if s.support_buildplate_only else '0', 'support_material_style':s.support_style,'support_material_threshold':v(s.support_threshold),'support_material_spacing':v(s.support_spacing), 'support_material_interface_layers':v(s.support_interface_layers),'support_material_interface_spacing':v(s.support_interface_spacing),
         'machine_limits_usage':'time_estimate_only', 'remaining_times':'0',
         'machine_max_feedrate_x':'80,80', 'machine_max_feedrate_y':'80,80', 'machine_max_feedrate_z':'2,2', 'machine_max_feedrate_e':'25,25',
         'machine_max_acceleration_x':'400,400', 'machine_max_acceleration_y':'400,400', 'machine_max_acceleration_z':'40,40', 'machine_max_acceleration_e':'1000,1000',
@@ -217,6 +286,9 @@ class SliceResult:
     filament: str
     layers: int
     folder: Path
+    preview: object = None
+    weight: str = "—"
+    cost: str = "—"
 
     def close(self):
         shutil.rmtree(self.folder, ignore_errors=True)
@@ -269,7 +341,16 @@ def verify_generated(job: Job):
 
 
 def slice_model(mesh: Mesh, settings: Settings, cancel: threading.Event | None = None, engine: str | None = None) -> SliceResult:
-    settings.validate(mesh)
+    return _slice(mesh, settings, cancel, engine)
+
+def slice_scene(objects, settings, cancel=None, engine=None):
+    return _slice(None, settings, cancel, engine, tuple(objects))
+
+def _slice(mesh, settings, cancel=None, engine=None, objects=None):
+    if objects is not None:
+        from .scene import validate_scene, write_plate
+        validate_scene(objects,settings)
+    else:settings.validate(mesh)
     engine = engine or find_engine()
     if not engine:
         raise SliceError("Motore di slicing non installato. Aggiorna Blasfemia con install.sh.")
@@ -278,16 +359,17 @@ def slice_model(mesh: Mesh, settings: Settings, cancel: threading.Event | None =
     proc = None
     try:
         source = folder/'model.stl'
-        if mesh.path.stat().st_size>MAX_STL: raise SliceError("Il modello è diventato troppo grande.")
-        shutil.copyfile(mesh.path,source)
-        # Revalidate the snapshot: the original may have changed after import.
-        settings.validate(read_stl(source))
+        if objects is not None:write_plate(source,objects)
+        else:
+            if mesh.path.stat().st_size>MAX_STL: raise SliceError("Il modello è diventato troppo grande.")
+            shutil.copyfile(mesh.path,source)
+            settings.validate(read_stl(source))
         config = folder/'x1.ini'; config.write_text(profile(settings),encoding='utf-8')
-        output = folder/(mesh.path.stem[:100]+'.gcode')
+        output = folder/((objects[0].asset.name.rsplit('.',1)[0][:100] if len(objects)==1 else 'Piatto')+'.gcode' if objects is not None else mesh.path.stem[:100]+'.gcode')
         data = folder/'engine-data';data.mkdir()
         log = folder/'engine.log'
         if cancel.is_set(): raise SliceError("Slicing annullato.")
-        command=[engine,'--datadir',str(data),'--load',str(config),'--export-gcode','--center','75,75','--scale',f'{settings.scale:g}%','--output',str(output),str(source)]
+        command=[engine,'--datadir',str(data),'--load',str(config),'--config-compatibility','disable','--export-gcode']+(['--dont-arrange'] if objects is not None else ['--center','75,75','--scale',f'{settings.scale:g}%'])+['--output',str(output),str(source)]
         with log.open('wb') as stream:
             proc=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
             deadline=time.monotonic()+300
@@ -300,7 +382,7 @@ def slice_model(mesh: Mesh, settings: Settings, cancel: threading.Event | None =
             raise SliceError("Il motore non ha completato lo slicing.\n"+detail)
         job=load_job(output)
         verify_generated(job)
-        layers=0; estimate='—'; filament='—'
+        layers=0; estimate='—'; filament='—'; weight='—'; cost='—'
         with output.open(encoding='utf-8',errors='replace') as f:
             for line in f:
                 if line.strip()==';LAYER_CHANGE': layers+=1
@@ -308,7 +390,11 @@ def slice_model(mesh: Mesh, settings: Settings, cancel: threading.Event | None =
                 elif line.startswith('; filament used [mm] = '):
                     try: filament=f'{float(line.split(" = ",1)[1].strip())/1000:.2f} m'
                     except ValueError: pass
-        return SliceResult(job,estimate,filament,layers,folder)
+                elif line.startswith('; filament used [g] = '):weight=line.split(' = ',1)[1].strip()+' g'
+                elif line.startswith('; total filament cost = '):cost=line.split(' = ',1)[1].strip()+' €'
+        from .toolpaths import read_layers
+        preview=read_layers(output,cancel)
+        return SliceResult(job,estimate,filament,layers,folder,preview,weight,cost if settings.price_kg else '—')
     except BaseException:
         if proc is not None and proc.poll() is None:
             try: os.killpg(proc.pid,signal.SIGTERM)
