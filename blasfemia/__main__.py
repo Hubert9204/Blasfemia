@@ -5,7 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
-from .core import Controller, ports, load_job, BAUD, TEMP_LIMIT, ALLOWED_CONSOLE
+from .core import Controller, ports, choose_port, load_job, BAUD, TEMP_LIMIT, ALLOWED_CONSOLE
 
 BG="#161a21"; PANEL="#202630"; TEXT="#e9edf4"; MUTED="#a8b4c3"; ORANGE="#f5a657"; GREEN="#67c9a2"
 
@@ -13,6 +13,8 @@ class App:
     def __init__(self, root):
         self.root=root
         self.root.title("Blasfemia — Tronxy X1")
+        self.icon = tk.PhotoImage(file=str(Path(__file__).parent / "assets" / "blasfemia.png"))
+        self.root.iconphoto(True, self.icon)
         self.root.geometry("1120x760")
         self.root.minsize(910,630)
         self.root.configure(bg=BG)
@@ -34,12 +36,14 @@ class App:
         self.target=tk.StringVar(value="200")
         self.step=tk.StringVar(value="1")
         self.command=tk.StringVar()
+        self.diagnostics_visible=False
         self.buttons={}
         self.style()
         self.build()
         self.refresh_ports()
         self.update_buttons()
         self.root.after(70,self.drain)
+        self.root.after(1500,self.watch_ports)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
 
     def style(self):
@@ -80,13 +84,14 @@ class App:
         self.port_combo=ttk.Combobox(bar,textvariable=self.port,width=21,state="readonly")
         self.port_combo.pack(side="left")
         self.btn(bar,"Rileva USB",self.refresh_ports,"refresh").pack(side="left",padx=5)
-        ttk.Label(bar,text=f"{BAUD} baud").pack(side="left",padx=8)
+        self.btn(bar,"Diagnostica",self.toggle_diagnostics).pack(side="right",padx=5)
         self.btn(bar,"Connetti",self.connect,"connect","Primary.TButton").pack(side="left",padx=4)
         self.btn(bar,"Disconnetti",lambda:self.controller.request("disconnect"),"disconnect").pack(side="left",padx=4)
         self.btn(bar,"ARRESTO M112",self.emergency,"stop","Stop.TButton").pack(side="right")
         ttk.Checkbutton(self.root,text="Ho verificato finecorsa, direzioni, termistore, dissipatore e limite termico; macchina libera",variable=self.checked,command=self.update_buttons).pack(anchor="w",padx=20,pady=(0,8))
         main=ttk.Frame(self.root,padding=(20,0,20,15));main.pack(fill="both",expand=True)
-        main.columnconfigure(0,weight=3);main.columnconfigure(1,weight=2);main.rowconfigure(0,weight=4);main.rowconfigure(1,weight=2)
+        main.columnconfigure(0,weight=3);main.columnconfigure(1,weight=2);main.rowconfigure(0,weight=1);main.rowconfigure(1,weight=0)
+        self.main=main
         left=ttk.Frame(main,style="Card.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,8),pady=(0,8))
         lhead=ttk.Frame(left,style="Card.TFrame");lhead.pack(fill="x")
         ttk.Label(lhead,text="Stampa",style="Heading.TLabel").pack(side="left")
@@ -123,6 +128,7 @@ class App:
                 key=f"jog{axis}{sign}"
                 self.btn(r,f"{axis}{'−' if sign<0 else '+'}",lambda a=axis,s=sign:self.jog(a,s),key).pack(side="left",padx=2,expand=True,fill="x")
         bottom=ttk.Frame(main,style="Card.TFrame",padding=12);bottom.grid(row=1,column=0,columnspan=2,sticky="nsew")
+        self.diagnostics_panel=bottom
         ttk.Label(bottom,text="Console diagnostica",style="Heading.TLabel").pack(anchor="w")
         logrow=ttk.Frame(bottom,style="Card.TFrame");logrow.pack(fill="both",expand=True,pady=5)
         self.log=tk.Text(logrow,bg="#11161d",fg=TEXT,insertbackground=TEXT,height=6,wrap="word",state="disabled",font=("Monospace",9),borderwidth=0)
@@ -132,20 +138,48 @@ class App:
         e=ttk.Entry(r,textvariable=self.command);e.pack(side="left",fill="x",expand=True);e.bind("<Return>",lambda _:self.console())
         self.btn(r,"Invia",self.console,"console").pack(side="left",padx=4)
         self.btn(r,"M119 • Finecorsa",lambda:self.manual(["M119"]),"endstops").pack(side="left")
+        bottom.grid_remove()
+        # Make endstop diagnostics reachable without exposing the raw console.
+        self.btn(bar,"Finecorsa",self.show_endstops,"check_endstops").pack(side="left",padx=4)
 
-    def refresh_ports(self):
+    def show_endstops(self):
+        if not self.diagnostics_visible:
+            self.toggle_diagnostics()
+        self.manual(["M119"])
+
+    def toggle_diagnostics(self):
+        self.diagnostics_visible=not self.diagnostics_visible
+        if self.diagnostics_visible:
+            self.main.rowconfigure(1,weight=2)
+            self.diagnostics_panel.grid()
+        else:
+            self.diagnostics_panel.grid_remove()
+            self.main.rowconfigure(1,weight=0)
+
+    def watch_ports(self):
+        if self.state in ("disconnected","stopped"):
+            self.refresh_ports(quiet=True)
+        self.root.after(1500,self.watch_ports)
+
+    def refresh_ports(self,quiet=False):
         try: found=ports()
         except Exception as e: self.note(str(e));return
         self.port_combo.configure(values=found)
-        if self.port.get() not in found:self.port.set(found[0] if found else "")
-        if not found:self.note("Nessuna porta ttyUSB/ttyACM rilevata.")
+        self.port.set(choose_port(found,self.port.get()))
+        if not found and not quiet:self.note("Nessuna stampante USB rilevata.")
         self.update_buttons()
 
     def connect(self):
+        self.refresh_ports(quiet=True)
         p=self.port.get()
-        if p:
-            self.checked.set(False); self.homed=False; self.home_pending=False
-            self.controller.request("connect",p)
+        if not p:
+            messagebox.showwarning("Stampante USB", "Nessuna stampante rilevata. Collega il cavo USB e riprova.")
+            return
+        self.checked.set(False); self.homed=False; self.home_pending=False
+        self.state="connecting"
+        self.status.set("Connessione…")
+        self.update_buttons()
+        self.controller.request("connect",p)
 
     def manual(self,commands,verified=None):
         self.controller.request("command",commands,self.checked.get() if verified is None else verified)
@@ -212,12 +246,12 @@ class App:
         offline=self.state in ("disconnected","stopped")
         checked=self.checked.get()
         enable={
-           "refresh":offline,"connect":offline and bool(self.port.get()),"disconnect":not offline,
+           "refresh":offline,"connect":offline,"disconnect":not offline,
            "stop":not offline,"open":not busy and not self.loading,
            "start":ready and checked and self.job is not None and not self.loading and not self.home_pending,
            "pause":self.state=="printing","resume":self.state=="paused",
            "heat":ready and checked,"cool":ready,"home":ready and checked and not self.home_pending,
-           "console":ready,"endstops":ready}
+           "console":ready,"endstops":ready,"check_endstops":ready}
         for axis in "XYZ":
             for sign in (-1,1):enable[f"jog{axis}{sign}"]=ready and checked and self.homed and not self.home_pending
         for key,b in self.buttons.items():b.configure(state="normal" if enable.get(key,False) else "disabled")
@@ -232,7 +266,13 @@ class App:
                 self.status.set({"disconnected":"Disconnessa","connecting":"Connessione…","ready":"Pronta","printing":"In stampa","paused":"In pausa","finishing":"Fine stampa • verifica","stopped":"ARRESTATA • riavvio richiesto"}[data])
                 if data in ("disconnected","stopped"):
                     self.checked.set(False);self.homed=False;self.home_pending=False
+                    self.temp=(None,None);self.temperature.set("— / — °C")
+                    self.history.clear();self.draw_graph()
                 self.update_buttons()
+            elif kind=="connect_error":
+                self.note(data)
+                self.status.set("Connessione non riuscita")
+                messagebox.showerror("Connessione USB",data)
             elif kind=="temp":
                 self.temp=data;self.history.append(data)
                 self.temperature.set(f"{data[0]:.1f} / {data[1]:.0f} °C");self.draw_graph()
@@ -292,7 +332,7 @@ class App:
         else:self.root.after(100,self.wait_close)
 
 def main():
-    root=tk.Tk()
+    root=tk.Tk(className="Blasfemia")
     App(root)
     root.mainloop()
 

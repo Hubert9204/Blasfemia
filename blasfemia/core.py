@@ -5,6 +5,7 @@ resends and the serial connection. M112 is intentionally out-of-band.
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 import threading
@@ -28,7 +29,21 @@ def temperature(line):
 def ports():
     from serial.tools import list_ports
     candidates = [p for p in list_ports.comports() if p.device.startswith(("/dev/ttyUSB", "/dev/ttyACM"))]
-    return [p.device for p in sorted(candidates, key=lambda p: (p.vid != 0x1A86, p.device))]
+    return [p.device for p in sorted(candidates, key=lambda p: ((p.vid, p.pid) != (0x1A86, 0x7523), p.device))]
+
+def choose_port(found, selected):
+    """Keep a valid manual choice; recover when the USB number changes."""
+    return selected if selected in found else (found[0] if found else "")
+
+def connection_message(detail):
+    detail = str(detail).lower()
+    if "permission denied" in detail or "permesso negato" in detail or "errno 13" in detail:
+        return "Accesso USB negato. Esegui una volta l’installazione di Blasfemia e ricollega la stampante."
+    if any(x in detail for x in ("busy", "resource busy", "errno 16", "exclusive", "occupata")):
+        return "Porta USB occupata. Chiudi gli altri programmi di stampa e riprova."
+    if any(x in detail for x in ("no such file", "errno 2", "non esistente", "not found")):
+        return "Stampante non trovata. Controlla il cavo USB e riprova."
+    return "Connessione USB non riuscita. Controlla il cavo e l’alimentazione, poi riprova."
 
 def clean_line(raw):
     return re.sub(r"\([^)]*\)", "", raw.split(";", 1)[0]).strip()
@@ -139,6 +154,8 @@ class Controller:
         self.stopping = threading.Event()
         self.last_rx = 0.
         self.connect_time = 0.
+        self.connect_problem = None
+        self.connect_detail = None
         self.last_poll = 0.
         self.last_progress = 0.
         self.worker = threading.Thread(target=self._run, daemon=True)
@@ -169,7 +186,8 @@ class Controller:
         if "FIRMWARE_NAME:Marlin" in line:
             self.confirmed = "MACHINE_TYPE:Tronxy X1 Custom" in line
             if not self.confirmed:
-                self.emit("error","Il profilo richiede il firmware Tronxy X1 Custom R1")
+                self.connect_problem = "Firmware non compatibile: è richiesto Tronxy X1 Custom R1."
+                self.emit("log", self.connect_problem)
         if self.state in {"printing","paused"} and line == "start":
             self.emit("error","Reset della stampante durante la stampa")
             self.fault.set()
@@ -183,17 +201,32 @@ class Controller:
         self.emit("tx",line)
 
     def _error(self, error):
+        if self.state == "connecting":
+            self.connect_detail = str(error)
+            self.emit("log", str(error))
+            return
         self.emit("error",str(error))
         # Recoverable checksum/line errors are handled by printcore.
         if FATAL.search(str(error)) or any(token in str(error).lower() for token in ("can't write","connection error","disconnected","thread died")):
             self.fault.set()
 
     def _disconnect(self):
-        if self.core:
-            self.core.disconnect()
-        self.core = None
-        self.confirmed = False
-        self.last_temp = None
+        c, self.core = self.core, None
+        try:
+            if c:
+                c.disconnect()
+        finally:
+            self.confirmed = False
+            self.last_temp = None
+
+    def _connection_failed(self, message):
+        try:
+            self._disconnect()
+        except Exception as exc:
+            self.emit("log", str(exc))
+        self.fault.clear()
+        self.status("disconnected")
+        self.emit("connect_error", message)
 
     def _emergency(self, reason):
         self.status("stopped")
@@ -240,14 +273,30 @@ class Controller:
             self.finished.clear()
             self.fault.clear()
             self.last_rx = self.connect_time = time.monotonic()
-            self.core = self.factory()
-            self.core.recvcb = self._recv
-            self.core.sendcb = self._sendcb
-            self.core.errorcb = self._error
-            self.core.endcb = lambda: self.finished.set()
-            self.core.onlinecb = lambda: self.emit("log","Risposta seriale ricevuta")
+            self.last_poll = 0.
+            self.connect_problem = self.connect_detail = None
             self.status("connecting")
-            self.core.connect(port,BAUD)
+            if not os.path.exists(port):
+                self._connection_failed(connection_message("no such file"))
+                return
+            if not os.access(port, os.R_OK | os.W_OK):
+                self._connection_failed(connection_message("permission denied"))
+                return
+            try:
+                self.core = self.factory()
+                self.core.recvcb = self._recv
+                self.core.sendcb = self._sendcb
+                self.core.errorcb = self._error
+                self.core.endcb = lambda: self.finished.set()
+                self.core.onlinecb = lambda: self.emit("log","Risposta seriale ricevuta")
+                self.core.connect(port, BAUD)
+                # Printcore 2.x can report an opening failure via errorcb,
+                # leaving printer=None without raising an exception.
+                if getattr(self.core, "printer", None) is None:
+                    self._connection_failed(connection_message(self.connect_detail or ""))
+            except Exception as exc:
+                self.emit("log", str(exc))
+                self._connection_failed(connection_message(exc))
         elif name == "stop": self._emergency("Arresto richiesto")
         elif name == "disconnect":
             if self.state in {"printing","paused","finishing"} or (self.last_temp and self.last_temp[1] > 0):
@@ -298,6 +347,9 @@ class Controller:
         if not c: return
         now = time.monotonic()
         if self.state == "connecting":
+            if self.connect_problem:
+                self._connection_failed(self.connect_problem)
+                return
             if c.online and now-self.last_poll>=1.5:
                 c.send_now("M115")
                 c.send_now("M105")
@@ -305,9 +357,7 @@ class Controller:
             if c.online and self.confirmed and self.last_temp:
                 self.status("ready")
             elif now-self.connect_time>25:
-                self._disconnect()
-                self.status("disconnected")
-                self.emit("error","Nessuna risposta Marlin a M115/M105 entro 25 secondi")
+                self._connection_failed("La stampante non risponde. Controlla che sia accesa e che usi il firmware Custom R1.")
                 return
         if self.state in {"ready","printing","paused","finishing"} and c.read_thread is not None and not c.read_thread.is_alive():
             self.fault.set()

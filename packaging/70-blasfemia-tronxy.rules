@@ -1,0 +1,2 @@
+# Local active desktop user access to the CH340 used by Tronxy X1; no world-writable device.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB*", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", TAG+="uaccess"
