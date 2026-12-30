@@ -56,3 +56,17 @@ La prima prova reale resta la sola connessione a freddo; i controlli fisici e le
 - Sintassi Python/shell e diff check.
 
 **Non verificati**: stampa fisica, adesione sul piano della X1, calibratura dei preset, interfaccia grafica sul PC Nobara e specifiche versioni RPM locali di Printrun/PrusaSlicer. I test su display virtuale non simulano gli effetti della GPU/Wayland del PC dell'utente; il firmware PTY non emula la fisica. Resta obbligatoria la verifica controllata su stampante reale. L'anteprima è schematica e limitata, non garantisce assenza di collisioni.
+
+# Test Blasfemia 0.5.0 — Desktop Qt 6
+
+30 dicembre 2026 — Linux, Python 3.12.16, PySide6 6.9.3 (Qt 6), NumPy, Printrun 2.2.0, pyserial 3.5 e PrusaSlicer CLI 2.8.1 reale. Qt eseguito con il backend offscreen.
+
+**41 test superati, 0 falliti, 0 saltati, in 26,502 s.**
+
+- Qt: selezione multipla, rotazione, trascinamento reale con eventi mouse, disposizione, duplica/elimina, cambio preset, salvataggio/riapertura progetto, slicing reale con 333 strati, selezione strato 20, esportazione e invalidazione di un risultato obsoleto. I selettori file sono stati sostituiti dai dialoghi Qt; nel test automatico i percorsi sono forniti tramite mock dei dialoghi. Il dialogo nativo KDE non è stato testato.
+- Verifica di tutte le 54 impostazioni, filtri base/avanzato/ricerca, dimensioni dei controlli e diagnostica; screenshot delle viste a 1440×840 e 1100×700, corretti i campi compressi con pannello a scorrimento.
+- Monitor Qt collegato al firmware simulato su PTY usando il vero printcore: handshake M115/M105, temperatura mostrata, controlli manuali disabilitati senza verifica fisica, richiesta M119 e disconnessione.
+- Tutte le regressioni di slicing, geometria, progetti, profili, USB, M112, integrità e validazione del lavoro sono superate. Nessun comando inviato alla stampante fisica.
+- Il renderer ortografico CPU usa triangoli reali con illuminazione e visualizza segmenti reali del G-code per layer, senza OpenGL. Campionamento dei modelli e percorsi complessi; l'anteprima non è una simulazione fisica e non garantisce assenza di collisioni.
+
+Non verificati: installazione RPM di Qt 6 su Nobara, integrazione dialogo nativo KDE e comportamento su Wayland/NVIDIA reale, stampante fisica e qualità della stampa.

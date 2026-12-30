@@ -2,3 +2,6 @@ Printrun==2.2.0
 pyserial==3.5
 
 numpy>=1.26
+
+PySide6-Essentials==6.9.3
+shiboken6==6.9.3

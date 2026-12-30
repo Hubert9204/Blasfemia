@@ -109,6 +109,36 @@ def read_stl(path) -> Mesh:
     return Mesh(path, tuple(minimum), tuple(maximum), tuple(sample), count)
 
 
+def setting_ranges():
+    ranges = {
+        'layer': (.10, .28, 'Altezza strato'), 'first_layer': (.12, .28, 'Primo strato'),
+        'infill': (0, 100, 'Riempimento'), 'walls': (1, 8, 'Pareti'),
+        'top_layers': (0, 12, 'Strati superiori'), 'bottom_layers': (0, 12, 'Strati inferiori'),
+        'temperature': (170, TEMP_LIMIT, 'Temperatura ugello'),
+        'first_temperature': (170, TEMP_LIMIT, 'Temperatura primo strato'),
+        'speed': (10, 60, 'Velocità stampa'), 'travel': (20, 80, 'Velocità viaggio'),
+        'retraction': (0, 6.5, 'Retrazione'), 'retract_speed': (5, 25, 'Velocità retrazione'),
+        'fan': (0, 100, 'Ventola pezzo'), 'brim': (0, 10, 'Brim'), 'scale': (1, 500, 'Scala'),
+    }
+    ranges.update({
+        'extrusion_width':(.35,.6,'Larghezza linea'), 'flow':(80,120,'Flusso'),
+        'first_speed':(5,30,'Velocità primo strato'), 'outer_speed':(10,45,'Parete esterna'),
+        'infill_speed':(10,60,'Velocità riempimento'), 'z_hop':(0,1,'Sollevamento Z'),
+        'support_threshold':(0,80,'Angolo supporti'), 'support_gap':(.1,.4,'Distanza Z supporti'),
+        'support_spacing':(1,8,'Spaziatura supporti'), 'skirts':(0,3,'Linee skirt'),
+        'skirt_distance':(1,10,'Distanza skirt'), 'price_kg':(0,1000,'Costo kg'),
+        'density':(.5,2,'Densità filamento'),
+        'fill_angle':(0,360,'Angolo riempimento'),'infill_overlap':(0,50,'Sovrapposizione riempimento'),
+        'elephant_foot':(0,.4,'Compensazione primo strato'),'xy_comp':(-.4,.4,'Compensazione XY'),
+        'retract_min_travel':(0,10,'Viaggio minimo retrazione'),'bridge_speed':(10,40,'Velocità ponti'),
+        'bridge_flow':(70,110,'Flusso ponti'),'min_layer_time':(0,60,'Tempo minimo strato'),
+        'volumetric_limit':(1,6,'Flusso volumetrico massimo'),
+        'support_interface_layers':(0,6,'Strati interfaccia supporti'),'support_interface_spacing':(0,2,'Spaziatura interfaccia'),
+        'brim_gap':(0,.4,'Distanza brim'),
+    })
+    return ranges
+
+
 @dataclass(frozen=True)
 class Settings:
     layer: float = .20
@@ -168,32 +198,7 @@ class Settings:
     brim_gap: float = 0
 
     def validate(self, mesh: Mesh | None = None):
-        ranges = {
-            'layer': (.10, .28, 'Altezza strato'), 'first_layer': (.12, .28, 'Primo strato'),
-            'infill': (0, 100, 'Riempimento'), 'walls': (1, 8, 'Pareti'),
-            'top_layers': (0, 12, 'Strati superiori'), 'bottom_layers': (0, 12, 'Strati inferiori'),
-            'temperature': (170, TEMP_LIMIT, 'Temperatura ugello'),
-            'first_temperature': (170, TEMP_LIMIT, 'Temperatura primo strato'),
-            'speed': (10, 60, 'Velocità stampa'), 'travel': (20, 80, 'Velocità viaggio'),
-            'retraction': (0, 6.5, 'Retrazione'), 'retract_speed': (5, 25, 'Velocità retrazione'),
-            'fan': (0, 100, 'Ventola pezzo'), 'brim': (0, 10, 'Brim'), 'scale': (1, 500, 'Scala'),
-        }
-        ranges.update({
-            'extrusion_width':(.35,.6,'Larghezza linea'), 'flow':(80,120,'Flusso'),
-            'first_speed':(5,30,'Velocità primo strato'), 'outer_speed':(10,45,'Parete esterna'),
-            'infill_speed':(10,60,'Velocità riempimento'), 'z_hop':(0,1,'Sollevamento Z'),
-            'support_threshold':(0,80,'Angolo supporti'), 'support_gap':(.1,.4,'Distanza Z supporti'),
-            'support_spacing':(1,8,'Spaziatura supporti'), 'skirts':(0,3,'Linee skirt'),
-            'skirt_distance':(1,10,'Distanza skirt'), 'price_kg':(0,1000,'Costo kg'),
-            'density':(.5,2,'Densità filamento'),
-            'fill_angle':(0,360,'Angolo riempimento'),'infill_overlap':(0,50,'Sovrapposizione riempimento'),
-            'elephant_foot':(0,.4,'Compensazione primo strato'),'xy_comp':(-.4,.4,'Compensazione XY'),
-            'retract_min_travel':(0,10,'Viaggio minimo retrazione'),'bridge_speed':(10,40,'Velocità ponti'),
-            'bridge_flow':(70,110,'Flusso ponti'),'min_layer_time':(0,60,'Tempo minimo strato'),
-            'volumetric_limit':(1,6,'Flusso volumetrico massimo'),
-            'support_interface_layers':(0,6,'Strati interfaccia supporti'),'support_interface_spacing':(0,2,'Spaziatura interfaccia'),
-            'brim_gap':(0,.4,'Distanza brim'),
-        })
+        ranges = setting_ranges()
         integers = {'fill_angle','infill_overlap','bridge_flow','min_layer_time','support_interface_layers','support_threshold','skirts','infill','walls','top_layers','bottom_layers','temperature','first_temperature','fan'}
         for key,(low,high,label) in ranges.items():
             val = getattr(self,key)

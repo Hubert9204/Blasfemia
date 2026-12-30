@@ -1,0 +1,393 @@
+"""Qt preparation workspace. All geometry and slicing use the tested backend."""
+from __future__ import annotations
+import math
+import queue
+import threading
+import unicodedata
+from pathlib import Path
+from PySide6.QtCore import Qt,QTimer,QSettings,QStandardPaths,QLocale,Signal,QSignalBlocker
+from PySide6.QtGui import QKeySequence,QShortcut
+from PySide6.QtWidgets import (QWidget,QFrame,QVBoxLayout,QHBoxLayout,QGridLayout,QSplitter,QScrollArea,QStackedWidget,QListWidget,QListWidgetItem,QLabel,QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QCheckBox,QPushButton,QSlider,QProgressBar,QTabWidget,QFileDialog,QInputDialog,QMessageBox,QSizePolicy,QMenu)
+from .qt_theme import panel,row,label,btn,divider,TEAL,AMBER
+from .qt_viewport import Viewport
+from .settings_ui import GROUPS,FIELDS,TRANS
+from .slicer import Settings,setting_ranges,slice_scene,find_engine
+from .scene import Placed,read_asset,arrange,validate_scene,save_project,load_project,lay_face,fit_object,MAX_OBJECTS,MAX_TRIANGLES
+from .three_mf import read_3mf
+from .profiles import BUILTINS,load_profiles,save_profile
+from .toolpaths import COLORS
+
+BASIC={'layer','first_layer','walls','top_layers','bottom_layers','infill','infill_pattern','speed','travel','retraction','retract_speed','temperature','first_temperature','fan','flow','support','support_style','support_buildplate_only','brim','skirts'}
+ENUM_LABELS={'gyroid':'Giroide','rectilinear':'Rettilineo','grid':'Griglia','honeycomb':'Nido d’ape','cubic':'Cubico','triangles':'Triangoli','concentric':'Concentrico','lightning':'Fulmine','adaptivecubic':'Cubico adattivo','arachne':'Arachne','classic':'Classico','aligned':'Allineata','nearest':'Più vicina','rear':'Posteriore','random':'Casuale','monotonic':'Monotona','monotoniclines':'Linee monotone','hilbertcurve':'Curva di Hilbert','snug':'Aderenti','organic':'Organici','outer_only':'Solo esterno','inner_only':'Solo interno','outer_and_inner':'Interno ed esterno'}
+GROUP_DIVISIONS={
+    'Qualità':{'layer':'Risoluzione','walls':'Struttura','infill':'Riempimento','wall_generator':'Pareti e finitura','top_pattern':'Superfici','xy_comp':'Compensazioni'},
+    'Velocità':{'speed':'Velocità','retraction':'Retrazione','bridge_speed':'Ponti e spostamenti'},
+    'Materiale':{'temperature':'Temperature','fan':'Raffreddamento e flusso','density':'Consumo materiale','bridge_flow':'Limiti materiale'},
+    'Supporti':{'support':'Supporti automatici','brim':'Adesione al piano','support_interface_layers':'Interfaccia supporti','brim_type':'Finitura brim'},
+}
+
+def normalized(s):return ''.join(c for c in unicodedata.normalize('NFKD',s.lower()) if not unicodedata.combining(c))
+
+def remember_dir(path):
+    if path:QSettings('Blasfemia','Blasfemia').setValue('last_dir',str(Path(path).parent))
+def start_dir():
+    d=QSettings('Blasfemia','Blasfemia').value('last_dir','')
+    if d and Path(d).is_dir():return d
+    d=QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+    return d if d and Path(d).is_dir() else str(Path.home())
+
+def spin(kind,lo,hi,value=0,step=None):
+    if kind is int:
+        w=QSpinBox();w.setRange(int(lo),int(hi));w.setSingleStep(int(step or 1));w.setValue(int(value))
+    else:
+        w=QDoubleSpinBox();w.setDecimals(3 if hi<=10 else 2);w.setRange(lo,hi);w.setSingleStep(step or (.05 if hi<=10 else 1));w.setValue(value)
+        w.setLocale(QLocale.c())
+    w.setKeyboardTracking(False);w.setMinimumWidth(84);return w
+
+class SettingsPanel(QWidget):
+    modified=Signal()
+    def __init__(self,parent=None):
+        super().__init__(parent);self.widgets={};self.rows={};self.sections={};self.pages=[];self.suppress=False
+        box=QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(10)
+        head=row();head.addWidget(label('Impostazioni','heading'));head.addStretch(1)
+        self.advanced=btn('Avanzate',role='compact');self.advanced.setCheckable(True);self.advanced.toggled.connect(self.filter);head.addWidget(self.advanced);box.addLayout(head)
+        self.preset=QComboBox();self.preset.setToolTip('Profilo di stampa PLA');self.preset.currentIndexChanged.connect(self.choose_profile)
+        line=row();line.addWidget(self.preset,1);self.save=btn('Salva',self.save_current,'compact','Salva un preset personale');line.addWidget(self.save);box.addLayout(line)
+        self.search=QLineEdit();self.search.setPlaceholderText('Cerca impostazione…');self.search.setClearButtonEnabled(True);self.search.textChanged.connect(self.filter);box.addWidget(self.search)
+        self.tabs=QTabWidget();self.tabs.setDocumentMode(True);self.tabs.tabBar().setExpanding(True);self.tabs.tabBar().setDrawBase(False);box.addWidget(self.tabs,1)
+        defaults=Settings();ranges=setting_ranges()
+        for title,fields in GROUPS.items():
+            scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            content=QWidget();content.setStyleSheet('background:#19212c');layout=QVBoxLayout(content);layout.setContentsMargins(0,9,7,9);layout.setSpacing(5)
+            section=None;section_rows=[]
+            for name,key,kind in fields:
+                if key in GROUP_DIVISIONS[title]:
+                    if section is not None:self.sections[section]=section_rows
+                    section=label(GROUP_DIVISIONS[title][key].upper(),'section');layout.addWidget(section);section_rows=[]
+                cell=QWidget();cell.setStyleSheet('background:transparent');r=row(7);r.setContentsMargins(0,2,0,2);cell.setLayout(r)
+                text=label(name,wrap=True);text.setMinimumWidth(98);r.addWidget(text,1)
+                default=getattr(defaults,key)
+                if kind is bool:
+                    w=QCheckBox();w.setChecked(default);w.toggled.connect(self.changed);r.addWidget(w,0,Qt.AlignRight)
+                elif isinstance(kind,tuple):
+                    w=QComboBox()
+                    for value in kind:w.addItem(ENUM_LABELS.get(value,value),value)
+                    w.setCurrentIndex(w.findData(default));w.currentIndexChanged.connect(self.changed);w.setMinimumWidth(116);w.setMaximumWidth(145);r.addWidget(w)
+                else:
+                    lo,hi,_=ranges[key];w=spin(kind,lo,hi,default);w.setFixedWidth(97);w.valueChanged.connect(self.changed);r.addWidget(w)
+                self.widgets[key]=w;self.rows[key]=(cell,name,title);section_rows.append(key);layout.addWidget(cell)
+            if section is not None:self.sections[section]=section_rows
+            layout.addStretch();scroll.setWidget(content);self.tabs.addTab(scroll,title);self.pages.append(scroll)
+        self.help=label('PLA · Ugello 0,4 mm · Piano freddo\nLimite termico configurato: 210 °C','small',True);box.addWidget(self.help)
+        self.reload_profiles();self.filter()
+    def reload_profiles(self):
+        try:self.profiles=load_profiles()
+        except Exception:self.profiles=dict(BUILTINS)
+        current=self.preset.currentText();self.suppress=True;self.preset.clear();self.preset.addItem('Personalizzato',None)
+        for name in self.profiles:self.preset.addItem(name,name)
+        i=self.preset.findText(current or 'PLA • Equilibrato');self.preset.setCurrentIndex(max(0,i));self.suppress=False
+    def choose_profile(self):
+        if self.suppress:return
+        key=self.preset.currentData()
+        if key in self.profiles:self.apply(self.profiles[key],key);self.modified.emit()
+    def changed(self,*_):
+        if self.suppress:return
+        with QSignalBlocker(self.preset):self.preset.setCurrentIndex(0)
+        self.modified.emit()
+    def filter(self,*_):
+        query=normalized(self.search.text().strip());adv=self.advanced.isChecked();counts={k:0 for k in GROUPS}
+        for key,(cell,name,title) in self.rows.items():
+            visible=(adv or key in BASIC) if not query else query in normalized(name+' '+key+' '+title)
+            cell.setVisible(visible);counts[title]+=int(visible)
+        for section,keys in self.sections.items():section.setVisible(any(not self.rows[k][0].isHidden() for k in keys))
+        for i,title in enumerate(GROUPS):self.tabs.setTabText(i,title);self.tabs.setTabEnabled(i,counts[title]>0)
+        if query and counts[list(GROUPS)[self.tabs.currentIndex()]]==0:
+            for i,title in enumerate(GROUPS):
+                if counts[title]:self.tabs.setCurrentIndex(i);break
+        self.help.setText('Nessuna impostazione corrispondente.' if query and not sum(counts.values()) else 'PLA · Ugello 0,4 mm · Piano freddo\nLimite termico configurato: 210 °C')
+    def settings(self):
+        values={}
+        for _,key,kind in FIELDS:
+            w=self.widgets[key]
+            if kind is bool:values[key]=w.isChecked()
+            elif isinstance(kind,tuple):values[key]=w.currentData()
+            else:values[key]=kind(w.value())
+        return Settings(**values).validate()
+    def apply(self,settings,name=None):
+        self.suppress=True
+        try:
+            for _,key,kind in FIELDS:
+                w=self.widgets[key];value=getattr(settings,key)
+                if kind is bool:w.setChecked(value)
+                elif isinstance(kind,tuple):w.setCurrentIndex(w.findData(value))
+                else:w.setValue(value)
+            matched=name or next((key for key,v in self.profiles.items() if v==settings),'Personalizzato')
+            self.preset.setCurrentIndex(max(0,self.preset.findText(matched)))
+        finally:self.suppress=False
+    def save_current(self):
+        name,ok=QInputDialog.getText(self,'Salva profilo','Nome del preset PLA:')
+        if not ok or not name.strip():return
+        try:save_profile(name,self.settings());self.reload_profiles();self.preset.setCurrentIndex(self.preset.findText(name.strip()))
+        except Exception as exc:QMessageBox.warning(self,'Profilo',str(exc))
+
+class PrepareWorkspace(QWidget):
+    changed=Signal()
+    job_ready=Signal(object)
+    invalidated=Signal(object)
+    request_print=Signal(object)
+    notice=Signal(str)
+    external_job=Signal(str)
+    def __init__(self,parent=None):
+        super().__init__(parent);self.objects=[];self.selected=-1;self.result=None;self.working=False;self.printing=False;self.closed=False;self.cancel=threading.Event();self.events=queue.Queue();self.worker=None;self.work_kind=None;self._mute=False;self.project_path=None
+        self.buttons={};self.transforms={};self.build()
+        self.timer=QTimer(self);self.timer.timeout.connect(self.drain);self.timer.start(50)
+        self.refresh()
+    def action(self,text,key,fn,role=None,tip=None):
+        w=btn(text,fn,role,tip);self.buttons[key]=w;return w
+    def build(self):
+        outer=QVBoxLayout(self);outer.setContentsMargins(12,10,12,10);outer.setSpacing(10)
+        split=QSplitter(Qt.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(8);outer.addWidget(split,1)
+        # Object browser / transforms
+        left,l=panel('rail',(12,12,12,12),8);left.setMinimumWidth(202);left.setMinimumHeight(620)
+        rail=QScrollArea();rail.setWidgetResizable(True);rail.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);rail.setMinimumWidth(216);rail.setMaximumWidth(340);rail.setWidget(left);split.addWidget(rail)
+        h=row();h.addWidget(label('Modelli','heading'));h.addStretch(1);self.count=label('0','muted');h.addWidget(self.count);l.addLayout(h)
+        l.addWidget(self.action('＋  Importa modelli','import',self.import_dialog,'primary','Ctrl+I · STL, OBJ e 3MF'))
+        project=row(5);project.addWidget(self.action('Apri','open',self.open_dialog,'compact','Ctrl+O · Progetto Blasfemia'),1);project.addWidget(self.action('Salva','save',self.save_dialog,'compact','Ctrl+S · Salva progetto'),1);l.addLayout(project)
+        self.list=QListWidget();self.list.setMinimumHeight(90);self.list.setMaximumHeight(164);self.list.currentRowChanged.connect(self.select);l.addWidget(self.list,1)
+        self.empty=label('Nessun modello importato.','muted',True);l.addWidget(self.empty)
+        g=QGridLayout();g.setSpacing(5)
+        for i,(name,key,fn) in enumerate((('Disponi','arrange',self.auto_arrange),('Duplica','duplicate',self.duplicate),('Adatta','fit',self.fit),('Elimina','delete',self.delete))):
+            g.addWidget(self.action(name,key,fn,'compact'),i//2,i%2)
+        l.addLayout(g);l.addWidget(divider());l.addWidget(label('Trasformazioni','heading'))
+        self.dimensions=label('Seleziona un oggetto','muted',True);l.addWidget(self.dimensions)
+        form=QGridLayout();form.setSpacing(5)
+        for i,(name,key) in enumerate(TRANS):
+            cell=QWidget();c=QVBoxLayout(cell);c.setContentsMargins(0,0,0,0);c.setSpacing(3);c.addWidget(label(name,'small'))
+            lo,hi=(.1,500) if key=='scale' else (-300,450) if key in ('x','y') else (-3600,3600)
+            w=spin(float,lo,hi,100 if key=='scale' else 0);w.setMinimumWidth(55);w.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed);w.valueChanged.connect(self.transform_changed)
+            self.transforms[key]=w;c.addWidget(w);form.addWidget(cell,i//2,i%2)
+        l.addLayout(form)
+        mir=row(5)
+        for key,txt in (('mirror_x','Specchio X'),('mirror_y','Specchio Y')):
+            w=QCheckBox(txt);w.toggled.connect(self.transform_changed);self.transforms[key]=w;mir.addWidget(w)
+        l.addLayout(mir);l.addWidget(self.action('Ripristina trasformazioni','reset',self.reset,'compact'));l.addStretch(1)
+        # Central viewport, large and uncluttered
+        center=QWidget();cl=QVBoxLayout(center);cl.setContentsMargins(0,0,0,0);cl.setSpacing(8);split.addWidget(center)
+        tools,_t=panel('toolbar',(9,7,9,7),0);tl=row(5);_t.addLayout(tl)
+        self.model_btn=self.action('Modello','model',lambda:self.set_view('model'),'compact');self.model_btn.setCheckable(True);tl.addWidget(self.model_btn)
+        self.preview_btn=self.action('Percorsi','preview',lambda:self.set_view('paths'),'compact');self.preview_btn.setCheckable(True);tl.addWidget(self.preview_btn)
+        tl.addStretch(1);tl.addWidget(self.action('3D','iso',lambda:self.viewport.camera(False),'compact','Vista ortografica orbitale'))
+        tl.addWidget(self.action('XY','top',lambda:self.viewport.camera(True),'compact','Vista dall’alto: trascina per spostare'))
+        tl.addWidget(self.action('Adatta vista','zoom',lambda:self.viewport.fit(),'compact','Inquadra modelli'))
+        cl.addWidget(tools)
+        self.viewport=Viewport();self.viewport.selection.connect(self.select_from_view);self.viewport.moved.connect(self.move_from_view);self.viewport.face.connect(self.face_from_view);self.viewport.imported.connect(self.drop_files);cl.addWidget(self.viewport,1)
+        self.layer_card,lc=panel('toolbar',(12,9,12,9),6);r=row();self.layer_name=label('Strato —','heading');r.addWidget(self.layer_name);r.addStretch()
+        self.cumulative=QCheckBox('Strati precedenti');self.cumulative.setChecked(True);self.cumulative.toggled.connect(self.preview_options);r.addWidget(self.cumulative)
+        self.travels=QCheckBox('Viaggi');self.travels.toggled.connect(self.preview_options);r.addWidget(self.travels);lc.addLayout(r)
+        self.slider=QSlider(Qt.Horizontal);self.slider.setRange(1,1);self.slider.valueChanged.connect(self.layer_changed);lc.addWidget(self.slider)
+        legend=row(7)
+        for key in ('Esterna','Parete','Riempimento','Solido','Supporti','Adesione'):
+            w=label(key,'small');w.setStyleSheet(f'color:{COLORS[key]}');legend.addWidget(w)
+        legend.addStretch(1);lc.addLayout(legend);cl.addWidget(self.layer_card);self.layer_card.hide()
+        self.hint=label('Trascina per ruotare · Maiusc + trascina per muovere la vista · Rotella per zoom · Clic destro per appoggiare una faccia','small',True);cl.addWidget(self.hint)
+        # Right inspector with persistent action footer
+        right,rl=panel('inspector',(13,12,13,12),9);right.setMinimumWidth(320);right.setMaximumWidth(430);split.addWidget(right)
+        self.settings_panel=SettingsPanel();self.settings_panel.modified.connect(self.settings_changed);rl.addWidget(self.settings_panel,1)
+        rl.addWidget(divider());self.slice_btn=self.action('Esegui slicing','slice',self.start_slice,'primary','Ctrl+R');self.slice_btn.setMinimumHeight(37);rl.addWidget(self.slice_btn)
+        self.progress=QProgressBar();self.progress.setRange(0,0);self.progress.setTextVisible(False);self.progress.hide();rl.addWidget(self.progress)
+        self.cancel_btn=self.action('Annulla operazione','cancel',self.cancel_work,'compact');self.cancel_btn.hide();rl.addWidget(self.cancel_btn)
+        split.setSizes([225,690,340]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0)
+        footer,fl=panel('toolbar',(12,10,12,10),4);r=row(10)
+        self.status=label('Importa un modello per iniziare.','muted',True);r.addWidget(self.status,1)
+        self.stats={}
+        for key,name in (('estimate','Tempo stimato'),('filament','Filamento'),('weight','Peso'),('cost','Costo')):
+            box,b=panel('stat',(11,5,11,5),0);b.addWidget(label(name,'small'));v=label('—','heading');b.addWidget(v);self.stats[key]=v;r.addWidget(box)
+        r.addWidget(self.action('Esporta G-code','export',self.export_dialog,'compact'))
+        r.addWidget(self.action('Stampa USB','print',self.print_job,'amber'));fl.addLayout(r);outer.addWidget(footer)
+        self.model_btn.setChecked(True)
+    def set_status(self,s):
+        self.status.setText(s);self.notice.emit(s)
+    def error(self,err):
+        self.set_status('Operazione non riuscita.');QMessageBox.warning(self,'Blasfemia',str(err))
+    def refresh(self):
+        editing=not self.working and not self.printing and not self.closed
+        selected=self.selected in range(len(self.objects));has=bool(self.objects);result=self.result is not None
+        states={'import':editing,'open':editing,'save':editing and has,'arrange':editing and has,'duplicate':editing and selected,'fit':editing and selected,'delete':editing and selected,'reset':editing and selected,'slice':editing and has,'cancel':self.working and self.work_kind=='slice','export':editing and result,'print':editing and result,'model':True,'preview':result,'iso':True,'top':True,'zoom':True}
+        for key,b in self.buttons.items():b.setEnabled(states[key])
+        self.settings_panel.setEnabled(editing);self.list.setEnabled(editing)
+        self.viewport.editable=editing and self.viewport.mode=='model'
+        for w in self.transforms.values():w.setEnabled(editing and selected)
+        self.progress.setVisible(self.working);self.cancel_btn.setVisible(self.working and self.work_kind=='slice')
+        self.empty.setVisible(not has);self.count.setText(str(len(self.objects)))
+        self.changed.emit()
+    def set_printing(self,busy):
+        if self.printing!=busy:self.printing=busy;self.refresh()
+    def settings(self):return self.settings_panel.settings()
+    def settings_changed(self):
+        if not self.working and not self.printing:self.invalidate('Impostazioni modificate. Esegui lo slicing.')
+    def invalidate(self,status=None):
+        if self.result:
+            r=self.result;self.result=None;self.invalidated.emit(r.job);r.close()
+        self.viewport.set_preview(None)
+        for w in self.stats.values():w.setText('—')
+        self.set_view('model')
+        if status:self.set_status(status)
+        self.refresh()
+    def set_view(self,mode):
+        if mode=='paths' and not self.result:return
+        old=self.viewport.mode;self.viewport.mode=mode;self.model_btn.setChecked(mode=='model');self.preview_btn.setChecked(mode=='paths')
+        self.layer_card.setVisible(mode=='paths');self.viewport.editable=mode=='model' and not self.working and not self.printing
+        if mode=='paths' and old!=mode:self.viewport.camera(False)
+        self.viewport.update()
+    def sync(self,index=None):
+        self._mute=True
+        try:
+            self.list.clear()
+            for i,o in enumerate(self.objects):
+                dims=o.dimensions;name=o.asset.name
+                item=QListWidgetItem(f'{name}\n{dims[0]:.1f} × {dims[1]:.1f} × {dims[2]:.1f} mm');item.setToolTip(name);self.list.addItem(item)
+            self.selected=min(index if index is not None else max(0,self.selected),len(self.objects)-1)
+            self.list.setCurrentRow(self.selected);self.sync_transform()
+        finally:self._mute=False
+        self.viewport.set_objects(self.objects,self.selected);self.refresh()
+    def select(self,i):
+        if self._mute:return
+        self.selected=i;self.sync_transform();self.viewport.selected=i;self.viewport.update();self.refresh()
+    def select_from_view(self,i):
+        self.list.setCurrentRow(i)
+    def sync_transform(self):
+        if not self.selected in range(len(self.objects)):
+            self.dimensions.setText('Seleziona un oggetto');return
+        o=self.objects[self.selected];self.dimensions.setText(' × '.join(f'{v:.2f}' for v in o.dimensions)+' mm')
+        for k,w in self.transforms.items():
+            with QSignalBlocker(w):
+                if isinstance(w,QCheckBox):w.setChecked(getattr(o,k))
+                else:w.setValue(getattr(o,k))
+    def transform_changed(self,*_):
+        if self._mute or self.printing or self.working or self.selected not in range(len(self.objects)):return
+        values={k:w.isChecked() if isinstance(w,QCheckBox) else w.value() for k,w in self.transforms.items()}
+        try:
+            self.objects[self.selected]=self.objects[self.selected].move(**values);self.sync(self.selected);self.invalidate('Trasformazione applicata.')
+        except Exception as exc:self.error(exc)
+    def move_from_view(self,i,x,y):
+        if self.working or self.printing or i not in range(len(self.objects)):return
+        self.objects[i]=self.objects[i].move(x=max(-300,min(450,x)),y=max(-300,min(450,y)))
+        self.selected=i;self.sync_transform();self.viewport.set_objects(self.objects,i);self.invalidate('Posizione modificata.')
+    def face_from_view(self,i,j):
+        if self.working or self.printing:return
+        try:self.objects[i]=lay_face(self.objects[i],j);self.sync(i);self.invalidate('Faccia appoggiata al piano.')
+        except Exception as exc:self.error(exc)
+    def auto_arrange(self):
+        try:self.objects=arrange(self.objects,self.settings());self.sync();self.invalidate('Oggetti disposti sul piano.')
+        except Exception as exc:self.error(exc)
+    def duplicate(self):
+        if self.selected not in range(len(self.objects)):return
+        try:self.objects=arrange(self.objects+[self.objects[self.selected].move()],self.settings());self.sync(len(self.objects)-1);self.invalidate('Oggetto duplicato.')
+        except Exception as exc:self.error(exc)
+    def delete(self):
+        if self.selected in range(len(self.objects)):self.objects.pop(self.selected);self.sync();self.invalidate('Oggetto rimosso.')
+    def fit(self):
+        if self.selected in range(len(self.objects)):
+            try:self.objects[self.selected]=fit_object(self.objects[self.selected],self.settings());self.sync();self.invalidate('Oggetto adattato al piano.')
+            except Exception as exc:self.error(exc)
+    def reset(self):
+        if self.selected in range(len(self.objects)):self.objects[self.selected]=Placed(self.objects[self.selected].asset);self.sync();self.invalidate('Trasformazioni ripristinate.')
+    def import_dialog(self):
+        paths,_=QFileDialog.getOpenFileNames(self,'Importa modelli 3D',start_dir(),'Modelli 3D (*.stl *.STL *.obj *.OBJ *.3mf *.3MF);;Tutti i file (*)')
+        if paths:remember_dir(paths[0]);self.import_paths(paths)
+    def drop_files(self,paths):
+        if len(paths)==1 and Path(paths[0]).suffix.lower()=='.blasfemia':self.open_path(paths[0])
+        elif len(paths)==1 and Path(paths[0]).suffix.lower() in ('.gcode','.gco','.g'):self.external_job.emit(paths[0])
+        else:self.import_paths(paths)
+    def import_paths(self,paths):
+        if self.working or self.printing:return
+        try:settings=self.settings()
+        except Exception as exc:self.error(exc);return
+        prior=list(self.objects)
+        def run():
+            new=list(prior)
+            for path in paths:
+                assets=read_3mf(path) if Path(path).suffix.lower()=='.3mf' else [read_asset(path)]
+                new.extend(Placed(asset) for asset in assets)
+                if len(new)>MAX_OBJECTS or sum(o.asset.count for o in new)>MAX_TRIANGLES:raise ValueError('Piano troppo complesso.')
+            try:return arrange(new,settings),True
+            except ValueError:return new,False
+        self.work('import',run,'Importazione modelli…')
+    def open_dialog(self):
+        path,_=QFileDialog.getOpenFileName(self,'Apri progetto',start_dir(),'Progetto Blasfemia (*.blasfemia)')
+        if path:remember_dir(path);self.open_path(path)
+    def open_path(self,path):
+        if self.working or self.printing:return
+        self.work('project',lambda:(load_project(path,Settings),path),'Apertura progetto…')
+    def save_dialog(self):
+        path,_=QFileDialog.getSaveFileName(self,'Salva progetto',self.project_path or str(Path(start_dir())/'Progetto.blasfemia'),'Progetto Blasfemia (*.blasfemia)')
+        if not path:return
+        if not path.lower().endswith('.blasfemia'):path+='.blasfemia'
+        remember_dir(path);self.save_to(path)
+    def save_to(self,path):
+        if not self.objects or self.working or self.printing:return
+        try:settings=self.settings()
+        except Exception as exc:self.error(exc);return
+        objs=tuple(self.objects);self.work('saved',lambda:(save_project(path,objs,settings),path)[1],'Salvataggio progetto…')
+    def start_slice(self):
+        if self.working or self.printing or not self.objects:return
+        try:settings=self.settings();validate_scene(self.objects,settings)
+        except Exception as exc:self.error(exc);return
+        if not find_engine():self.error('Motore di slicing non installato. Completa l’installazione.');return
+        self.invalidate();objs=tuple(self.objects);self.work('slice',lambda:slice_scene(objs,settings,self.cancel),'Generazione percorsi…')
+    def work(self,kind,fn,status):
+        self.working=True;self.work_kind=kind;self.cancel=threading.Event();self.set_status(status);self.refresh()
+        def run():
+            try:
+                value=fn()
+                if kind=='slice' and (self.cancel.is_set() or self.closed):value.close();raise ValueError('Slicing annullato.')
+                self.events.put((kind,value))
+            except Exception as exc:self.events.put(('error',str(exc)))
+        self.worker=threading.Thread(target=run,daemon=True);self.worker.start()
+    def cancel_work(self):
+        self.cancel.set();self.cancel_btn.setEnabled(False);self.set_status('Annullamento…')
+    def drain(self):
+        while True:
+            try:kind,data=self.events.get_nowait()
+            except queue.Empty:break
+            self.working=False;self.work_kind=None
+            if self.closed:
+                if kind=='slice':data.close()
+                continue
+            if kind=='import':
+                self.objects,arranged=data;self.sync(len(self.objects)-1);self.invalidate('Modelli importati.' if arranged else 'Disponi manualmente gli oggetti: spazio insufficiente.')
+            elif kind=='project':
+                (self.objects,settings),self.project_path=data;self.settings_panel.apply(settings);self.sync(0);self.invalidate('Progetto caricato.')
+            elif kind=='saved':self.project_path=data;self.set_status('Progetto salvato: '+Path(data).name)
+            elif kind=='slice' and not self.cancel.is_set():
+                self.result=data;self.viewport.set_preview(data.preview)
+                self.slider.setRange(1,max(1,len(data.preview.layers)));self.slider.setValue(self.slider.maximum());self.layer_changed(self.slider.value())
+                for key in self.stats:self.stats[key].setText(str(getattr(data,key)))
+                self.job_ready.emit(data.job);self.set_view('paths');self.set_status('G-code pronto.'+(' Anteprima parziale.' if data.preview.truncated else ''));self.refresh()
+            else:
+                if kind=='slice':data.close();data='Slicing annullato.'
+                if 'annullato' in str(data).lower():self.set_status(str(data))
+                else:self.error(data)
+            self.refresh()
+    def layer_changed(self,n):
+        if self.result and self.result.preview.layers:
+            n=max(1,min(n,len(self.result.preview.layers)));self.viewport.layer=n-1
+            self.layer_name.setText(f'Strato {n} / {len(self.result.preview.layers)}  ·  Z {self.result.preview.layers[n-1].z:.2f} mm');self.viewport.update()
+    def preview_options(self,*_):
+        self.viewport.cumulative=self.cumulative.isChecked();self.viewport.show_travel=self.travels.isChecked();self.viewport.update()
+    def export_dialog(self):
+        if not self.result:return
+        path,_=QFileDialog.getSaveFileName(self,'Esporta G-code',str(Path(start_dir())/self.result.job.path.name),'G-code (*.gcode *.gco)')
+        if path:
+            if Path(path).suffix.lower() not in ('.gcode','.gco','.g'):path+='.gcode'
+            remember_dir(path);self.export_to(path)
+    def export_to(self,path):
+        if self.result:
+            try:self.result.export(path);self.set_status('G-code esportato: '+Path(path).name)
+            except Exception as exc:self.error(exc)
+    def print_job(self):
+        if self.result and not self.printing:self.request_print.emit(self.result.job)
+    def shutdown(self):
+        self.closed=True;self.cancel.set()
+        if self.result:self.result.close();self.result=None
+        self.drain()
