@@ -57,8 +57,9 @@ class Monitor(QWidget):
         h=row();h.addWidget(label('Controllo macchina','heading'));h.addStretch();self.control_state=label('Non connessa','muted');h.addWidget(self.control_state);ml.addLayout(h)
         self.checked=QCheckBox('Ho verificato sicurezza, finecorsa e ventola dissipatore');self.checked.setToolTip('Finecorsa, direzioni, termistore, dissipatore e limite termico; macchina libera.');self.checked.toggled.connect(app.refresh);ml.addWidget(self.checked)
         self.control_hint=label('Collega la stampante per iniziare.','small',True);ml.addWidget(self.control_hint)
-        self.tabs=QTabWidget();self.tabs.tabBar().setExpanding(True);self.tabs.tabBar().setDrawBase(False);ml.addWidget(self.tabs)
-        axes=QWidget();al=QVBoxLayout(axes);al.setContentsMargins(0,7,0,0);al.setSpacing(6);self.tabs.addTab(axes,'Movimenti')
+        self.tabs=QTabWidget();self.tabs.setObjectName('machineTabs');self.tabs.tabBar().setExpanding(True);self.tabs.tabBar().setDrawBase(False);ml.addWidget(self.tabs)
+        self.tabs.setStyleSheet('QTabWidget#machineTabs::pane { background:#141d27; border:1px solid #2b3948; border-radius:7px; }')
+        axes=QWidget();al=QVBoxLayout(axes);al.setContentsMargins(10,10,10,10);al.setSpacing(7);self.tabs.addTab(axes,'Movimenti')
         r=row();self.positions={}
         for axis in 'XYZ':
             box,b=panel('stat',(8,4,8,4),2);b.addWidget(label(axis+' mm','small'));v=label('—','heading');b.addWidget(v);self.positions[axis]=v;r.addWidget(box,1)
@@ -68,31 +69,37 @@ class Monitor(QWidget):
         self.step.setCurrentIndex(1);h.addWidget(self.step);h.addStretch();h.addWidget(label('XY','muted'));self.jog_speed=QComboBox()
         for v in (5,10,20,30):self.jog_speed.addItem(f'{v} mm/s',v)
         self.jog_speed.setCurrentIndex(1);h.addWidget(self.jog_speed);al.addLayout(h)
-        g=QGridLayout();g.setSpacing(5)
+        g=QGridLayout();g.setHorizontalSpacing(7);g.setVerticalSpacing(6)
+        g.setColumnMinimumWidth(0,18)
+        for col in (1,2,3):g.setColumnStretch(col,1)
         for i,axis in enumerate('XYZ'):
             g.addWidget(label(axis,'heading'),i,0)
             for j,sign in enumerate((-1,1)):
                 w=self.button(('−' if sign<0 else '+')+' '+axis,f'jog{axis}{sign}',lambda checked=False,a=axis,s=sign:app.jog(a,s),'compact');g.addWidget(w,i,j+1)
         g.addWidget(self.button('Home XYZ','home',app.home,'compact'),0,3,2,1);g.addWidget(self.button('Sblocca motori','motors',app.release_motors,'compact'),2,3);al.addLayout(g)
-        material=QWidget();ma=QVBoxLayout(material);ma.setContentsMargins(0,7,0,0);ma.setSpacing(7);self.tabs.addTab(material,'Filamento')
+        for key in ('home','motors',*(f'jog{a}{s}' for a in 'XYZ' for s in (-1,1))):self.buttons[key].setMinimumHeight(30)
+        material=QWidget();ma=QVBoxLayout(material);ma.setContentsMargins(10,10,10,10);ma.setSpacing(7);self.tabs.addTab(material,'Filamento')
         ma.addWidget(label('Estrusore','heading'));self.extrude_hint=label('Disponibile solo con ugello caldo (≥ 170 °C), temperatura impostata e controlli confermati.','small',True);ma.addWidget(self.extrude_hint)
         r=row();self.extrude_amount=QComboBox()
         for amount in (1,5,10,20):self.extrude_amount.addItem(f'{amount} mm',amount)
         self.extrude_amount.setCurrentIndex(1);r.addWidget(self.extrude_amount);r.addWidget(self.button('Estrudi','extrude',lambda:app.extrude(1),'compact'),1);r.addWidget(self.button('Ritrai','retract',lambda:app.extrude(-1),'compact'),1);ma.addLayout(r)
         ma.addWidget(divider());ma.addWidget(label('Ventola del pezzo','heading'));r=row();self.fan=QSpinBox();self.fan.setRange(0,100);self.fan.setValue(50);self.fan.setSuffix(' %');r.addWidget(self.fan);r.addWidget(self.button('Imposta','fan',app.set_fan,'compact'),1);r.addWidget(self.button('Spegni','fan_off',lambda:app.set_fan(0),'compact'),1);ma.addLayout(r)
         ma.addWidget(label('Non controlla la ventola del dissipatore.','small',True));ma.addStretch()
-        tune=QWidget();tu=QVBoxLayout(tune);tu.setContentsMargins(0,7,0,0);tu.setSpacing(7);self.tabs.addTab(tune,'Regolazioni')
+        tune=QWidget();tu=QVBoxLayout(tune);tu.setContentsMargins(10,10,10,10);tu.setSpacing(7);self.tabs.addTab(tune,'Regolazioni')
         tu.addWidget(label('Modifica in tempo reale','heading'))
         for title,name,lo,hi in (('Velocità','speed',50,100),('Flusso','flow',80,110)):
             r=row();r.addWidget(label(title),1);w=QSpinBox();w.setRange(lo,hi);w.setValue(100);w.setSuffix(' %');setattr(self,name+'_override',w);r.addWidget(w);r.addWidget(self.button('Applica',name,lambda checked=False,k=name:app.tune(k),'compact'));tu.addLayout(r)
         tu.addWidget(label('Valori inviati al firmware; il G-code successivo può modificarli.','small',True));tu.addStretch()
-        end=QWidget();el=QVBoxLayout(end);el.setContentsMargins(0,7,0,0);el.setSpacing(7);self.tabs.addTab(end,'Finecorsa')
+        end=QWidget();el=QVBoxLayout(end);el.setContentsMargins(10,10,10,10);el.setSpacing(7);self.tabs.addTab(end,'Finecorsa')
         self.endstops={}
         for axis in 'XYZ':
             r=row();r.addWidget(label(axis+' min'),1);v=label('—','heading');self.endstops[axis]=v;r.addWidget(v);el.addLayout(r)
         el.addWidget(self.button('Leggi finecorsa','endstops',app.show_endstops,'compact'));el.addWidget(label('Premi manualmente ciascun finecorsa e leggi di nuovo: verifica il passaggio da aperto ad attivo.','small',True));el.addStretch()
-        self.tabs.setMinimumHeight(max(255,self.tabs.sizeHint().height()))
-        diag,dl=panel('toolbar',(12,8,12,8),8);outer.addWidget(diag)
+        self.tabs.setMinimumHeight(self.tabs.sizeHint().height())
+        # Reserve the actual contents width (including DPI/font-dependent controls).
+        # On short windows the right column scrolls vertically instead of clipping.
+        self.machine_scroll.setMinimumWidth(right.minimumSizeHint().width()+self.machine_scroll.verticalScrollBar().sizeHint().width())
+        diag,dl=panel('toolbar',(12,8,12,8),8);diag.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Maximum);outer.addWidget(diag)
         h=row();h.addWidget(label('Diagnostica','heading'));h.addStretch();self.toggle=btn('Mostra console',self.toggle_log,'compact');self.toggle.setCheckable(True);h.addWidget(self.toggle);dl.addLayout(h)
         self.log_box=QWidget();lb=QVBoxLayout(self.log_box);lb.setContentsMargins(0,0,0,0);lb.setSpacing(7)
         self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setMaximumBlockCount(500);self.log.setMaximumHeight(125);self.log.setStyleSheet('font-family:monospace;font-size:12px');lb.addWidget(self.log)

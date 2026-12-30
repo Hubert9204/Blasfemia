@@ -86,3 +86,8 @@ Non verificati: installazione RPM di Qt 6 su Nobara, integrazione dialogo nativo
 - Sintassi shell e git diff check.
 
 La connessione e i movimenti della versione precedente sono stati confermati dall'utente sulla Tronxy reale. Non sono stati verificati direttamente su hardware i nuovi comandi, il comportamento termico o la stampa fisica, né l'installazione aggiornata sul PC Nobara. Nessun movimento o riscaldamento è stato comandato dalla suite QA.
+
+# Test Heretic 3D 0.6.1 — Rifinitura layout
+
+31 dicembre 2026 — **48 test superati, 0 falliti, 0 saltati, 33,174 s.**
+Nuovo test Qt: tutte e quattro le schede del controllo macchina a 1440×840 e 1100×700, con console aperta/chiusa. Verificati margini interni, altezza dei pulsanti, accessibilità tramite scorrimento, riduzione console e assenza di necessità di scroll verticale a 1440×840 con console chiusa. Nessuna modifica ai preset, al G-code, al protocollo seriale o al firmware.

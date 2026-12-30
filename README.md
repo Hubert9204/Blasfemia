@@ -3,7 +3,9 @@
 Host di stampa 3D desktop Linux, dedicato alla Tronxy X1 con firmware **Marlin X1 Custom R1**.
 Nessun browser, servizio web, server remoto o scheda SD necessari. L'applicazione non modifica il firmware, non esegue homing o riscaldamento alla connessione.
 
-**Versione 0.6.0 — 31 dicembre 2026: manipolazione diretta 3D, renderer opaco, stima dei supporti e controllo macchina esteso.**
+**Versione 0.6.1 — 31 dicembre 2026: rifinitura del pannello di controllo macchina.**
+
+La versione 0.6 ha introdotto manipolazione diretta 3D, renderer opaco, stima dei supporti e controllo macchina esteso.
 
 Heretic 3D è il nuovo nome di Blasfemia. Il repository, la cartella di installazione, i profili e la regola USB mantengono i nomi precedenti per compatibilità.
 

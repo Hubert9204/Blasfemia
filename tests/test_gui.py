@@ -95,6 +95,33 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(self.window.monitor.buttons['cancel'].isVisible())
         self.window.monitor.toggle.click();self.app.processEvents();self.assertTrue(self.window.monitor.log.isVisible())
         m=self.window.monitor;m.machine_scroll.ensureWidgetVisible(m.buttons['motors']);self.app.processEvents();area=m.machine_scroll.viewport();button=m.buttons['motors'];pos=button.mapTo(area,QPoint(0,0));self.assertGreaterEqual(pos.y(),0);self.assertLessEqual(pos.y()+button.height(),area.height());self.assertGreaterEqual(button.height(),25)
+    def test_machine_tabs_have_inner_padding(self):
+        w=self.window;m=w.monitor;w.show_page(1)
+        keys=[('position','home','motors',*(f'jog{a}{s}' for a in 'XYZ' for s in (-1,1))),
+              ('extrude','retract','fan','fan_off'),('speed','flow'),('endstops',)]
+        for width,height in ((1440,840),(1100,700)):
+            for console in (False,True):
+                w.resize(width,height);m.toggle.setChecked(console);m.toggle_log(console);self.app.processEvents()
+                for index,buttons in enumerate(keys):
+                    m.tabs.setCurrentIndex(index);self.app.processEvents();page=m.tabs.currentWidget()
+                    for key in buttons:
+                        with self.subTest(width=width,console=console,tab=index,control=key):
+                            b=m.buttons[key];pos=b.mapTo(page,QPoint(0,0))
+                            self.assertGreaterEqual(pos.x(),8)
+                            self.assertLessEqual(pos.x()+b.width(),page.width()-8)
+                            self.assertGreaterEqual(pos.y(),8)
+                            self.assertLessEqual(pos.y()+b.height(),page.height()-8)
+                            self.assertGreaterEqual(b.height(),25)
+                    b=m.buttons[buttons[-1]];m.machine_scroll.ensureWidgetVisible(b);self.app.processEvents()
+                    area=m.machine_scroll.viewport();pos=b.mapTo(area,QPoint(0,0))
+                    self.assertLessEqual(pos.x()+b.width(),area.width())
+                    self.assertLessEqual(pos.y()+b.height(),area.height())
+        w.resize(1440,840);m.toggle.setChecked(False);m.toggle_log(False);m.tabs.setCurrentIndex(0)
+        m.machine_scroll.verticalScrollBar().setValue(0)
+        self.app.processEvents();self.snap('machine-v061')
+        self.assertLessEqual(m.log_box.parentWidget().height(),65)
+        self.assertEqual(m.machine_scroll.verticalScrollBar().maximum(),0)
+
     def test_usb_dashboard_with_simulated_firmware(self):
         w=self.window
         fw=VirtualMarlin();self.addCleanup(fw.close)
