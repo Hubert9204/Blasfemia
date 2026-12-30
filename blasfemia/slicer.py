@@ -358,7 +358,7 @@ def _slice(mesh, settings, cancel=None, engine=None, objects=None):
     else:settings.validate(mesh)
     engine = engine or find_engine()
     if not engine:
-        raise SliceError("Motore di slicing non installato. Aggiorna Blasfemia con install.sh.")
+        raise SliceError("Motore di slicing non installato. Aggiorna Heretic 3D con install.sh.")
     cancel = cancel or threading.Event()
     folder = Path(tempfile.mkdtemp(prefix='blasfemia-slice-'))
     proc = None

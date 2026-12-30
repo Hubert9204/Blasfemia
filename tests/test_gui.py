@@ -1,5 +1,6 @@
 """Integration with real Qt widgets and the actual local slicer, no printer."""
 import os,tempfile,time,unittest
+import numpy as np
 from pathlib import Path
 from unittest.mock import patch
 from blasfemia.slicer import find_engine
@@ -34,7 +35,7 @@ class GuiTests(unittest.TestCase):
         self.fail('Timeout: '+self.window.prepare.status.text())
     def snap(self,name):
         self.app.processEvents()
-        if os.environ.get('BLASFEMIA_QA_SCREENSHOTS'):self.window.grab().save('/tmp/blasfemia-qt-'+name+'.png')
+        if os.environ.get('BLASFEMIA_QA_SCREENSHOTS'):self.window.grab().save('/tmp/heretic-'+name+'.png')
     @unittest.skipUnless(find_engine(),'Motore CLI richiesto')
     def test_preparation_workflow(self):
         p=self.window.prepare;errors=[]
@@ -54,14 +55,34 @@ class GuiTests(unittest.TestCase):
             self.wait(lambda:not p.working);self.assertTrue((d/'plate.blasfemia').exists(),errors)
             with patch.object(QFileDialog,'getOpenFileName',return_value=(str(d/'plate.blasfemia'),'')):p.buttons['open'].click()
             self.wait(lambda:not p.working);self.assertEqual(len(p.objects),2);self.assertEqual(p.settings().layer,.12)
-            self.snap('models')
+            self.snap('models');self.assertIsNotNone(p.viewport._frame);self.assertGreater(np.count_nonzero(p.viewport._frame.pick>=0),100)
             p.buttons['slice'].click();self.wait(lambda:not p.working,120);self.assertIsNotNone(p.result,errors);self.assertGreater(p.result.layers,50);self.assertEqual(p.viewport.mode,'paths');self.assertIs(self.window.job,p.result.job)
             p.slider.setValue(20);self.assertIn('Strato 20 /',p.layer_name.text());self.snap('paths')
-            p.slider.setValue(p.slider.maximum());self.snap('paths-full')
+            p.slider.setValue(p.slider.maximum());self.snap('paths-full');self.assertIsNotNone(p.viewport._frame);self.assertGreater(np.count_nonzero(p.viewport._frame.image),100);self.assertTrue(np.all(np.isin(p.viewport._frame.image>>24,[0,255])))
+            p.role_checks['Riempimento'].setChecked(False);self.assertIn('Riempimento',p.viewport.hidden_roles);p.role_checks['Riempimento'].setChecked(True)
             with patch.object(QFileDialog,'getSaveFileName',return_value=(str(d/'out.gcode'),'')):p.buttons['export'].click()
             self.assertTrue((d/'out.gcode').exists())
             p.settings_panel.widgets['infill'].setValue(20);self.assertIsNone(p.result);self.assertIsNone(self.window.job)
             self.assertFalse(errors,errors)
+    def test_direct_3d_tools_and_support_estimate(self):
+        from blasfemia.scene import Placed
+        from test_raster import overhang_asset
+        p=self.window.prepare;p.objects=[Placed(overhang_asset(),rz=25)];p.sync(0);p.viewport.fit();self.app.processEvents()
+        v=p.viewport;obj=p.objects[0];self.assertIsNotNone(v._frame)
+        # Pick an actual rendered pixel off the gizmo and drag in 3D.
+        yy,xx=np.where(v._frame.pick>=0);order=np.argsort(yy);j=order[len(order)//4]
+        pt=QPoint(round(xx[j]/v._factor),round(yy[j]/v._factor));dx,dy=35,13
+        QTest.mousePress(v,Qt.LeftButton,pos=pt);QTest.mouseMove(v,pt+QPoint(dx,dy));QTest.mouseRelease(v,Qt.LeftButton,pos=pt+QPoint(dx,dy))
+        self.assertNotEqual(p.objects[0].x,obj.x);self.assertNotEqual(p.objects[0].y,obj.y)
+        moved=p.objects[0];p.undo();self.assertEqual(p.objects[0].x,obj.x);p.redo();self.assertEqual(p.objects[0].x,moved.x)
+        p.center();self.assertEqual((p.objects[0].x,p.objects[0].y),(75,75));p.rotate90();self.assertEqual(p.objects[0].rz,115)
+        p.settings_panel.widgets['support'].setChecked(True);self.assertEqual(p.analysis.currentData(),'support')
+        self.wait(lambda:v._support_key==v.support_key() and v._support_count>0);self.snap('support-estimate')
+        self.assertIn('celle stimate',p.analysis_info.text())
+        p.analysis.setCurrentIndex(p.analysis.findData('overhang'));self.snap('overhang')
+        self.assertIsNone(p.result)
+        # Support preview did not start the slicer or change the source geometry.
+        self.assertFalse(p.working)
     def test_layout_and_settings(self):
         p=self.window.prepare;self.assertEqual(len(p.settings_panel.widgets),54)
         p.settings_panel.advanced.setChecked(True);self.assertTrue(all(not cell.isHidden() for cell,_,_ in p.settings_panel.rows.values()))
@@ -73,9 +94,28 @@ class GuiTests(unittest.TestCase):
         self.window.show_page(1);self.app.processEvents();self.snap('monitor-small')
         self.assertTrue(self.window.monitor.buttons['cancel'].isVisible())
         self.window.monitor.toggle.click();self.app.processEvents();self.assertTrue(self.window.monitor.log.isVisible())
+        m=self.window.monitor;m.machine_scroll.ensureWidgetVisible(m.buttons['motors']);self.app.processEvents();area=m.machine_scroll.viewport();button=m.buttons['motors'];pos=button.mapTo(area,QPoint(0,0));self.assertGreaterEqual(pos.y(),0);self.assertLessEqual(pos.y()+button.height(),area.height());self.assertGreaterEqual(button.height(),25)
     def test_usb_dashboard_with_simulated_firmware(self):
         w=self.window
         fw=VirtualMarlin();self.addCleanup(fw.close)
         with patch('blasfemia.qt_app.ports',return_value=[fw.port]):
-            w.refresh_ports();w.connect_btn.click();self.wait(lambda:w.state=='ready',35);self.assertIsNotNone(w.temp);self.assertIn('°C',w.monitor.actual.text());self.assertTrue(w.monitor.buttons['endstops'].isEnabled());self.assertFalse(w.monitor.buttons['heat'].isEnabled());w.show_endstops();self.wait(lambda:'M119' in w.monitor.log.toPlainText());self.snap('connected')
+            w.refresh_ports();w.connect_btn.click();self.wait(lambda:w.state=='ready',35);self.assertIsNotNone(w.temp);self.assertIn('°C',w.monitor.actual.text());self.assertTrue(w.monitor.buttons['endstops'].isEnabled());self.assertFalse(w.monitor.buttons['heat'].isEnabled());w.show_endstops();self.wait(lambda:w.monitor.endstops['X'].text()=='ATTIVO');self.snap('connected')
+            self.assertEqual(w.monitor.endstops['X'].text(),'ATTIVO')
+            w.monitor.checked.setChecked(True);self.assertTrue(w.monitor.buttons['home'].isEnabled());self.assertFalse(w.monitor.buttons['jogX1'].isEnabled());self.assertFalse(w.monitor.buttons['extrude'].isEnabled())
+            w.monitor.tabs.setCurrentIndex(0)
+            with patch.object(w,'confirm',return_value=True):w.monitor.buttons['home'].click()
+            self.wait(lambda:w.homed and not w.motion_pending,10);self.assertEqual(w.position['X'],0)
+            w.monitor.buttons['jogX1'].click();self.wait(lambda:not w.motion_pending and w.position['X']==1,10)
+            before=len(fw.commands);w.monitor.step.setCurrentIndex(w.monitor.step.findData(20));w.jog('X',-1);self.assertFalse(w.motion_pending);self.assertFalse(any(c.startswith('G1 X-') for c in fw.commands[before:]))
+            w.monitor.tabs.setCurrentIndex(1);w.monitor.fan.setValue(50);w.monitor.buttons['fan'].click();self.wait(lambda:'M106 S128' in fw.commands)
+            w.monitor.buttons['fan_off'].click();self.wait(lambda:'M107' in fw.commands)
+            w.monitor.tabs.setCurrentIndex(2);w.monitor.speed_override.setValue(85);w.monitor.buttons['speed'].click();self.wait(lambda:'M220 S85' in fw.commands)
+            w.monitor.flow_override.setValue(95);w.monitor.buttons['flow'].click();self.wait(lambda:'M221 S95' in fw.commands)
+            w.monitor.tabs.setCurrentIndex(1);fw.actual=195.;fw.target=200
+            self.wait(lambda:w.monitor.buttons['extrude'].isEnabled(),10);w.monitor.buttons['extrude'].click()
+            self.wait(lambda:not w.motion_pending and 'G1 E5 F120' in fw.commands,10);self.assertIn('M83',fw.commands);self.assertIn('M82',fw.commands)
+            fw.target=0;fw.actual=25.;self.wait(lambda:w.monitor.buttons['motors'].isEnabled(),10)
+            w.monitor.tabs.setCurrentIndex(0);self.snap('motion-ready')
+            with patch.object(w,'confirm',return_value=True):w.monitor.buttons['motors'].click()
+            self.wait(lambda:'M84' in fw.commands);self.assertFalse(w.homed)
             w.connect_btn.click();self.wait(lambda:w.state=='disconnected')

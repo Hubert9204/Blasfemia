@@ -10,12 +10,15 @@ if ! "$PY" -c 'import PySide6.QtWidgets, numpy; from printrun.printcore import p
     PY=python3
     "$PY" -c 'import PySide6.QtWidgets, numpy; from printrun.printcore import printcore; from serial.tools import list_ports'
 fi
-# Blasfemia calls only the local CLI engine, never the PrusaSlicer GUI.
+# Heretic 3D calls only the local CLI engine, never the PrusaSlicer GUI.
 if ! "$PY" -c 'from blasfemia.slicer import find_engine; assert find_engine()' >/dev/null 2>&1; then
     echo "Installazione del motore di slicing locale..."
     sudo dnf install prusa-slicer
     "$PY" -c 'from blasfemia.slicer import find_engine; assert find_engine(), "Motore CLI non trovato"'
 fi
+# Compile the local CPU renderer, without privileges or Python development headers.
+if ! command -v cc >/dev/null; then sudo dnf install gcc; fi
+"$PY" -m blasfemia.raster
 # Only the fixed, vendor/product-specific udev rule needs administrator rights.
 # User applications are not run as root.
 sudo install -m 0644 packaging/70-blasfemia-tronxy.rules /etc/udev/rules.d/70-blasfemia-tronxy.rules
@@ -36,4 +39,4 @@ for device in /dev/ttyUSB*; do
 done
 "$PY" packaging/install_desktop.py
 if command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6 --noincremental >/dev/null 2>&1 || true; fi
-printf '\nBlasfemia installata. Apri il menu delle applicazioni e cerca Blasfemia.\n'
+printf '\nHeretic 3D installato. Apri il menu delle applicazioni e cerca Heretic 3D.\n'

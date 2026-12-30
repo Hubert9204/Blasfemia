@@ -40,3 +40,14 @@ Analisi del 30 dicembre 2026. Obiettivo: un'applicazione desktop unica per la Tr
 4. Coda lavori, storico, controllo live e trasferimento G-code su SD con protocollo verificato sull'AVR.
 
 L'integrazione SD e le modifiche al firmware non fanno parte di questo aggiornamento.
+
+
+## Aggiornamento Heretic 3D 0.6.0 (31 dicembre 2026)
+
+- Manipolazione sul piano direttamente nella vista 3D: frecce X/Y, spostamento, rotazione e scala, tastiera, centro, rotazione rapida, annulla/ripristina.
+- Renderer nativo CPU con z-buffer, modelli opachi e occlusione dei percorsi effettivi. Visibilità indipendente delle categorie G-code. Non è un renderer fisico né una simulazione di collisione.
+- Analisi geometrica di sbalzi e stima di supporti prima dello slicing; supporti effettivi dopo slicing. Mancano ancora pittura, blockers, modificatori e anteprima esatta delle ramificazioni organiche.
+- Controlli macchina: coordinate e finecorsa dal firmware, jog vincolati dopo Home, estrusione a caldo, ventola del pezzo, override velocità/flusso e sblocco motori.
+- Identità Heretic 3D, launcher migrato, compatibilità dei progetti e profili precedenti.
+
+Restano aperti: layer variabili, modifica/riparazione/taglio mesh, modificatori per oggetto, scala non uniforme, nesting a sagoma, piani multipli, profili macchina/materiali generalizzati, calibrazioni guidate, supporti dipinti, preview per velocità o portata, storico/coda e trasferimento su SD. Non viene dichiarata parità con slicer maturi.

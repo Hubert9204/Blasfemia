@@ -1,4 +1,4 @@
-"""Original desktop design system for Blasfemia."""
+"""Original desktop design system for Heretic 3D."""
 from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont,QPalette,QColor

@@ -118,13 +118,16 @@ class InstallerTests(unittest.TestCase):
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory(prefix='Blasfemia test ') as folder:
             data = Path(folder)
+            legacy=data/'applications'/'blasfemia.desktop';legacy.parent.mkdir();legacy.write_text('[Desktop Entry]\nName=Blasfemia\nExec=python3 -m blasfemia\nStartupWMClass=Blasfemia\n')
             entry = module.install(ROOT, data, '/opt/Python test/bin/python3')
+            self.assertFalse(legacy.exists());self.assertEqual(entry.name,'heretic3d.desktop')
             content = entry.read_text()
             self.assertIn('Terminal=false', content)
             self.assertIn('Exec="/opt/Python test/bin/python3" -m blasfemia', content)
-            self.assertIn('Icon=blasfemia', content)
-            self.assertIn('StartupWMClass=Blasfemia', content)
-            self.assertEqual((data/'icons/hicolor/256x256/apps/blasfemia.png').read_bytes(), (ROOT/'blasfemia/assets/blasfemia.png').read_bytes())
+            self.assertIn('Name=Heretic 3D', content)
+            self.assertIn('Icon=heretic3d', content)
+            self.assertIn('StartupWMClass=heretic3d', content)
+            self.assertEqual((data/'icons/hicolor/256x256/apps/heretic3d.png').read_bytes(), (ROOT/'blasfemia/assets/blasfemia.png').read_bytes())
             if shutil.which('desktop-file-validate'):
                 subprocess.run(['desktop-file-validate', str(entry)], check=True)
     def test_udev_scope(self):

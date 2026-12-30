@@ -17,7 +17,7 @@ from .three_mf import read_3mf
 from .profiles import BUILTINS,load_profiles,save_profile
 from .toolpaths import COLORS
 
-BASIC={'layer','first_layer','walls','top_layers','bottom_layers','infill','infill_pattern','speed','travel','retraction','retract_speed','temperature','first_temperature','fan','flow','support','support_style','support_buildplate_only','brim','skirts'}
+BASIC={'layer','first_layer','walls','top_layers','bottom_layers','infill','infill_pattern','speed','travel','retraction','retract_speed','temperature','first_temperature','fan','flow','support','support_style','support_buildplate_only','support_threshold','support_gap','support_spacing','brim','skirts'}
 ENUM_LABELS={'gyroid':'Giroide','rectilinear':'Rettilineo','grid':'Griglia','honeycomb':'Nido d’ape','cubic':'Cubico','triangles':'Triangoli','concentric':'Concentrico','lightning':'Fulmine','adaptivecubic':'Cubico adattivo','arachne':'Arachne','classic':'Classico','aligned':'Allineata','nearest':'Più vicina','rear':'Posteriore','random':'Casuale','monotonic':'Monotona','monotoniclines':'Linee monotone','hilbertcurve':'Curva di Hilbert','snug':'Aderenti','organic':'Organici','outer_only':'Solo esterno','inner_only':'Solo interno','outer_and_inner':'Interno ed esterno'}
 GROUP_DIVISIONS={
     'Qualità':{'layer':'Risoluzione','walls':'Struttura','infill':'Riempimento','wall_generator':'Pareti e finitura','top_pattern':'Superfici','xy_comp':'Compensazioni'},
@@ -139,7 +139,7 @@ class PrepareWorkspace(QWidget):
     external_job=Signal(str)
     def __init__(self,parent=None):
         super().__init__(parent);self.objects=[];self.selected=-1;self.result=None;self.working=False;self.printing=False;self.closed=False;self.cancel=threading.Event();self.events=queue.Queue();self.worker=None;self.work_kind=None;self._mute=False;self.project_path=None
-        self.buttons={};self.transforms={};self.build()
+        self.buttons={};self.transforms={};self.history=[];self.future=[];self.gesture_snapshot=None;self.build()
         self.timer=QTimer(self);self.timer.timeout.connect(self.drain);self.timer.start(50)
         self.refresh()
     def action(self,text,key,fn,role=None,tip=None):
@@ -148,15 +148,15 @@ class PrepareWorkspace(QWidget):
         outer=QVBoxLayout(self);outer.setContentsMargins(12,10,12,10);outer.setSpacing(10)
         split=QSplitter(Qt.Horizontal);split.setChildrenCollapsible(False);split.setHandleWidth(8);outer.addWidget(split,1)
         # Object browser / transforms
-        left,l=panel('rail',(12,12,12,12),8);left.setMinimumWidth(202);left.setMinimumHeight(620)
+        left,l=panel('rail',(12,12,12,12),8);left.setMinimumWidth(202);left.setMinimumHeight(660)
         rail=QScrollArea();rail.setWidgetResizable(True);rail.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);rail.setMinimumWidth(216);rail.setMaximumWidth(340);rail.setWidget(left);split.addWidget(rail)
         h=row();h.addWidget(label('Modelli','heading'));h.addStretch(1);self.count=label('0','muted');h.addWidget(self.count);l.addLayout(h)
         l.addWidget(self.action('＋  Importa modelli','import',self.import_dialog,'primary','Ctrl+I · STL, OBJ e 3MF'))
-        project=row(5);project.addWidget(self.action('Apri','open',self.open_dialog,'compact','Ctrl+O · Progetto Blasfemia'),1);project.addWidget(self.action('Salva','save',self.save_dialog,'compact','Ctrl+S · Salva progetto'),1);l.addLayout(project)
+        project=row(5);project.addWidget(self.action('Apri','open',self.open_dialog,'compact','Ctrl+O · Progetto Heretic 3D'),1);project.addWidget(self.action('Salva','save',self.save_dialog,'compact','Ctrl+S · Salva progetto'),1);l.addLayout(project)
         self.list=QListWidget();self.list.setMinimumHeight(90);self.list.setMaximumHeight(164);self.list.currentRowChanged.connect(self.select);l.addWidget(self.list,1)
         self.empty=label('Nessun modello importato.','muted',True);l.addWidget(self.empty)
         g=QGridLayout();g.setSpacing(5)
-        for i,(name,key,fn) in enumerate((('Disponi','arrange',self.auto_arrange),('Duplica','duplicate',self.duplicate),('Adatta','fit',self.fit),('Elimina','delete',self.delete))):
+        for i,(name,key,fn) in enumerate((('Disponi','arrange',self.auto_arrange),('Duplica','duplicate',self.duplicate),('Adatta','fit',self.fit),('Elimina','delete',self.delete),('Centra','center',self.center),('Ruota 90°','rotate90',self.rotate90))):
             g.addWidget(self.action(name,key,fn,'compact'),i//2,i%2)
         l.addLayout(g);l.addWidget(divider());l.addWidget(label('Trasformazioni','heading'))
         self.dimensions=label('Seleziona un oggetto','muted',True);l.addWidget(self.dimensions)
@@ -173,23 +173,32 @@ class PrepareWorkspace(QWidget):
         l.addLayout(mir);l.addWidget(self.action('Ripristina trasformazioni','reset',self.reset,'compact'));l.addStretch(1)
         # Central viewport, large and uncluttered
         center=QWidget();cl=QVBoxLayout(center);cl.setContentsMargins(0,0,0,0);cl.setSpacing(8);split.addWidget(center)
-        tools,_t=panel('toolbar',(9,7,9,7),0);tl=row(5);_t.addLayout(tl)
+        tools,_t=panel('toolbar',(9,7,9,7),0);tools.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Maximum);tl=row(5);_t.addLayout(tl)
         self.model_btn=self.action('Modello','model',lambda:self.set_view('model'),'compact');self.model_btn.setCheckable(True);tl.addWidget(self.model_btn)
         self.preview_btn=self.action('Percorsi','preview',lambda:self.set_view('paths'),'compact');self.preview_btn.setCheckable(True);tl.addWidget(self.preview_btn)
         tl.addStretch(1);tl.addWidget(self.action('3D','iso',lambda:self.viewport.camera(False),'compact','Vista ortografica orbitale'))
-        tl.addWidget(self.action('XY','top',lambda:self.viewport.camera(True),'compact','Vista dall’alto: trascina per spostare'))
+        tl.addWidget(self.action('XY','top',lambda:self.viewport.camera(True),'compact','Vista dall’alto'))
         tl.addWidget(self.action('Adatta vista','zoom',lambda:self.viewport.fit(),'compact','Inquadra modelli'))
-        cl.addWidget(tools)
-        self.viewport=Viewport();self.viewport.selection.connect(self.select_from_view);self.viewport.moved.connect(self.move_from_view);self.viewport.face.connect(self.face_from_view);self.viewport.imported.connect(self.drop_files);cl.addWidget(self.viewport,1)
+        self.manipulation=QWidget();ml=QVBoxLayout(self.manipulation);ml.setContentsMargins(0,5,0,0);ml.setSpacing(5)
+        modes=row(4)
+        self.tool_buttons={}
+        for name,key,tip in (('Sposta','move','Trascina direttamente il modello sul piatto, anche in 3D'),('Ruota','rotate','Trascina orizzontalmente per ruotare intorno a Z'),('Scala','scale','Trascina verso l’alto per ingrandire'),('Orbita','orbit','Trascina per ruotare la camera')):
+            w=self.action(name,key,lambda checked=False,k=key:self.set_tool(k),'compact',tip);w.setCheckable(True);self.tool_buttons[key]=w;modes.addWidget(w)
+        modes.addStretch(1);modes.addWidget(self.action('↶','undo',self.undo,'compact','Annulla modifica al piatto'));modes.addWidget(self.action('↷','redo',self.redo,'compact','Ripristina modifica al piatto'));ml.addLayout(modes)
+        ar=row(6);ar.addWidget(label('Vista','small'));self.analysis=QComboBox()
+        for name,key in (('Modello solido','solid'),('Sbalzi critici','overhang'),('Supporti stimati','support')):self.analysis.addItem(name,key)
+        self.analysis.setToolTip('Mostra gli sbalzi o una stima geometrica dei supporti prima dello slicing');self.analysis.currentIndexChanged.connect(self.analysis_changed);ar.addWidget(self.analysis,1)
+        self.analysis_info=label('','small',True);ml.addLayout(ar);ml.addWidget(self.analysis_info);self.analysis_info.hide();_t.addWidget(self.manipulation);cl.addWidget(tools)
+        self.viewport=Viewport();self.viewport.selection.connect(self.select_from_view);self.viewport.moved.connect(self.move_from_view);self.viewport.transformed.connect(self.transform_from_view);self.viewport.gesture_started.connect(self.begin_gesture);self.viewport.gesture_finished.connect(self.end_gesture);self.viewport.face.connect(self.face_from_view);self.viewport.imported.connect(self.drop_files);self.viewport.support_status.connect(self.analysis_status);cl.addWidget(self.viewport,1);self.set_tool('move')
         self.layer_card,lc=panel('toolbar',(12,9,12,9),6);r=row();self.layer_name=label('Strato —','heading');r.addWidget(self.layer_name);r.addStretch()
         self.cumulative=QCheckBox('Strati precedenti');self.cumulative.setChecked(True);self.cumulative.toggled.connect(self.preview_options);r.addWidget(self.cumulative)
         self.travels=QCheckBox('Viaggi');self.travels.toggled.connect(self.preview_options);r.addWidget(self.travels);lc.addLayout(r)
         self.slider=QSlider(Qt.Horizontal);self.slider.setRange(1,1);self.slider.valueChanged.connect(self.layer_changed);lc.addWidget(self.slider)
-        legend=row(7)
-        for key in ('Esterna','Parete','Riempimento','Solido','Supporti','Adesione'):
-            w=label(key,'small');w.setStyleSheet(f'color:{COLORS[key]}');legend.addWidget(w)
-        legend.addStretch(1);lc.addLayout(legend);cl.addWidget(self.layer_card);self.layer_card.hide()
-        self.hint=label('Trascina per ruotare · Maiusc + trascina per muovere la vista · Rotella per zoom · Clic destro per appoggiare una faccia','small',True);cl.addWidget(self.hint)
+        legend=QGridLayout();legend.setHorizontalSpacing(8);legend.setVerticalSpacing(4);self.role_checks={}
+        for i,key in enumerate(('Esterna','Parete','Riempimento','Solido','Supporti','Adesione')):
+            w=QCheckBox(key);w.setChecked(True);w.setStyleSheet(f'color:{COLORS[key]};font-size:11px');w.toggled.connect(self.preview_options);self.role_checks[key]=w;legend.addWidget(w,i//3,i%3)
+        lc.addLayout(legend);cl.addWidget(self.layer_card);self.layer_card.hide()
+        self.hint=label('Trascina il modello per spostarlo · sfondo per orbitare · Maiusc + trascina per panoramica · frecce ±1 mm','small',True);cl.addWidget(self.hint)
         # Right inspector with persistent action footer
         right,rl=panel('inspector',(13,12,13,12),9);right.setMinimumWidth(320);right.setMaximumWidth(430);split.addWidget(right)
         self.settings_panel=SettingsPanel();self.settings_panel.modified.connect(self.settings_changed);rl.addWidget(self.settings_panel,1)
@@ -208,14 +217,15 @@ class PrepareWorkspace(QWidget):
     def set_status(self,s):
         self.status.setText(s);self.notice.emit(s)
     def error(self,err):
-        self.set_status('Operazione non riuscita.');QMessageBox.warning(self,'Blasfemia',str(err))
+        self.set_status('Operazione non riuscita.');QMessageBox.warning(self,'Heretic 3D',str(err))
     def refresh(self):
         editing=not self.working and not self.printing and not self.closed
         selected=self.selected in range(len(self.objects));has=bool(self.objects);result=self.result is not None
-        states={'import':editing,'open':editing,'save':editing and has,'arrange':editing and has,'duplicate':editing and selected,'fit':editing and selected,'delete':editing and selected,'reset':editing and selected,'slice':editing and has,'cancel':self.working and self.work_kind=='slice','export':editing and result,'print':editing and result,'model':True,'preview':result,'iso':True,'top':True,'zoom':True}
+        states={'import':editing,'open':editing,'save':editing and has,'arrange':editing and has,'duplicate':editing and selected,'fit':editing and selected,'delete':editing and selected,'reset':editing and selected,'center':editing and selected,'rotate90':editing and selected,'undo':editing and bool(self.history),'redo':editing and bool(self.future),'move':editing,'rotate':editing,'scale':editing,'orbit':True,'slice':editing and has,'cancel':self.working and self.work_kind=='slice','export':editing and result,'print':editing and result,'model':True,'preview':result,'iso':True,'top':True,'zoom':True}
         for key,b in self.buttons.items():b.setEnabled(states[key])
         self.settings_panel.setEnabled(editing);self.list.setEnabled(editing)
         self.viewport.editable=editing and self.viewport.mode=='model'
+        self.analysis.setEnabled(editing and has)
         for w in self.transforms.values():w.setEnabled(editing and selected)
         self.progress.setVisible(self.working);self.cancel_btn.setVisible(self.working and self.work_kind=='slice')
         self.empty.setVisible(not has);self.count.setText(str(len(self.objects)))
@@ -224,7 +234,12 @@ class PrepareWorkspace(QWidget):
         if self.printing!=busy:self.printing=busy;self.refresh()
     def settings(self):return self.settings_panel.settings()
     def settings_changed(self):
-        if not self.working and not self.printing:self.invalidate('Impostazioni modificate. Esegui lo slicing.')
+        if not self.working and not self.printing:
+            try:settings=self.settings()
+            except ValueError as exc:self.invalidate(str(exc));return
+            was=self.viewport.support_enabled;self.viewport.support_options(settings)
+            if settings.support and not was and self.analysis.currentData()=='solid':self.analysis.setCurrentIndex(self.analysis.findData('support'))
+            self.invalidate('Impostazioni modificate. Esegui lo slicing.')
     def invalidate(self,status=None):
         if self.result:
             r=self.result;self.result=None;self.invalidated.emit(r.job);r.close()
@@ -236,8 +251,9 @@ class PrepareWorkspace(QWidget):
     def set_view(self,mode):
         if mode=='paths' and not self.result:return
         old=self.viewport.mode;self.viewport.mode=mode;self.model_btn.setChecked(mode=='model');self.preview_btn.setChecked(mode=='paths')
-        self.layer_card.setVisible(mode=='paths');self.viewport.editable=mode=='model' and not self.working and not self.printing
+        self.layer_card.setVisible(mode=='paths');self.manipulation.setVisible(mode=='model');self.viewport.editable=mode=='model' and not self.working and not self.printing
         if mode=='paths' and old!=mode:self.viewport.camera(False)
+        self.update_hint()
         self.viewport.update()
     def sync(self,index=None):
         self._mute=True
@@ -249,7 +265,10 @@ class PrepareWorkspace(QWidget):
             self.selected=min(index if index is not None else max(0,self.selected),len(self.objects)-1)
             self.list.setCurrentRow(self.selected);self.sync_transform()
         finally:self._mute=False
-        self.viewport.set_objects(self.objects,self.selected);self.refresh()
+        self.viewport.set_objects(self.objects,self.selected)
+        try:self.viewport.support_options(self.settings())
+        except ValueError:pass
+        self.refresh()
     def select(self,i):
         if self._mute:return
         self.selected=i;self.sync_transform();self.viewport.selected=i;self.viewport.update();self.refresh()
@@ -263,40 +282,75 @@ class PrepareWorkspace(QWidget):
             with QSignalBlocker(w):
                 if isinstance(w,QCheckBox):w.setChecked(getattr(o,k))
                 else:w.setValue(getattr(o,k))
+    def record(self):
+        if self.gesture_snapshot is not None:return
+        self.history.append((tuple(self.objects),self.selected));self.history=self.history[-30:];self.future.clear()
+    def begin_gesture(self):
+        self.gesture_snapshot=(tuple(self.objects),self.selected)
+    def end_gesture(self):
+        if self.gesture_snapshot is not None and tuple(self.objects)!=self.gesture_snapshot[0]:
+            self.history.append(self.gesture_snapshot);self.history=self.history[-30:];self.future.clear()
+        self.gesture_snapshot=None;self.sync(self.selected);self.refresh()
+    def undo(self):
+        if not self.history:return
+        self.future.append((tuple(self.objects),self.selected));objs,index=self.history.pop();self.objects=list(objs);self.sync(index);self.invalidate('Modifica annullata.')
+    def redo(self):
+        if not self.future:return
+        self.history.append((tuple(self.objects),self.selected));objs,index=self.future.pop();self.objects=list(objs);self.sync(index);self.invalidate('Modifica ripristinata.')
+    def set_tool(self,key):
+        self.viewport.set_tool(key)
+        for k,b in self.tool_buttons.items():b.setChecked(k==key)
+        self.update_hint()
+    def update_hint(self):
+        if not hasattr(self,'hint'):return
+        if self.viewport.mode=='paths':self.hint.setText('Rotella: zoom · trascina: orbita · deseleziona un colore per isolare il percorso');return
+        hints={'move':'Trascina modello o frecce X/Y per spostarlo · frecce tastiera ±1 mm (Maiusc ±5 mm)','rotate':'Trascina orizzontalmente per ruotare Z · rotazioni XYZ precise a sinistra','scale':'Trascina su/giù per scalare uniformemente · valore preciso a sinistra','orbit':'Trascina per orbitare · Maiusc + trascina per panoramica · rotella per zoom'}
+        self.hint.setText(hints[self.viewport.tool]+' · Clic destro: appoggia faccia')
+    def analysis_changed(self,*_):
+        if hasattr(self,'viewport'):self.viewport.set_analysis(self.analysis.currentData())
+    def analysis_status(self,message):
+        self.analysis_info.setText(message);self.analysis_info.setVisible(bool(message))
     def transform_changed(self,*_):
         if self._mute or self.printing or self.working or self.selected not in range(len(self.objects)):return
         values={k:w.isChecked() if isinstance(w,QCheckBox) else w.value() for k,w in self.transforms.items()}
         try:
-            self.objects[self.selected]=self.objects[self.selected].move(**values);self.sync(self.selected);self.invalidate('Trasformazione applicata.')
+            new=self.objects[self.selected].move(**values);self.record();self.objects[self.selected]=new;self.sync(self.selected);self.invalidate('Trasformazione applicata.')
         except Exception as exc:self.error(exc)
-    def move_from_view(self,i,x,y):
+    def transform_from_view(self,i,values):
         if self.working or self.printing or i not in range(len(self.objects)):return
-        self.objects[i]=self.objects[i].move(x=max(-300,min(450,x)),y=max(-300,min(450,y)))
-        self.selected=i;self.sync_transform();self.viewport.set_objects(self.objects,i);self.invalidate('Posizione modificata.')
+        self.record();self.objects[i]=self.objects[i].move(**values);self.selected=i;self.sync_transform();self.viewport.set_objects(self.objects,i)
+        if self.result:self.invalidate('Trasformazione modificata.')
+        else:self.set_status('Trasformazione modificata.')
+    def move_from_view(self,i,x,y):
+        self.transform_from_view(i,{'x':max(-300,min(450,x)),'y':max(-300,min(450,y))})
     def face_from_view(self,i,j):
         if self.working or self.printing:return
-        try:self.objects[i]=lay_face(self.objects[i],j);self.sync(i);self.invalidate('Faccia appoggiata al piano.')
+        try:new=lay_face(self.objects[i],j);self.record();self.objects[i]=new;self.sync(i);self.invalidate('Faccia appoggiata al piano.')
         except Exception as exc:self.error(exc)
     def auto_arrange(self):
-        try:self.objects=arrange(self.objects,self.settings());self.sync();self.invalidate('Oggetti disposti sul piano.')
+        try:new=arrange(self.objects,self.settings());self.record();self.objects=new;self.sync();self.invalidate('Oggetti disposti sul piano.')
         except Exception as exc:self.error(exc)
     def duplicate(self):
         if self.selected not in range(len(self.objects)):return
-        try:self.objects=arrange(self.objects+[self.objects[self.selected].move()],self.settings());self.sync(len(self.objects)-1);self.invalidate('Oggetto duplicato.')
+        try:new=arrange(self.objects+[self.objects[self.selected].move()],self.settings());self.record();self.objects=new;self.sync(len(self.objects)-1);self.invalidate('Oggetto duplicato.')
         except Exception as exc:self.error(exc)
     def delete(self):
-        if self.selected in range(len(self.objects)):self.objects.pop(self.selected);self.sync();self.invalidate('Oggetto rimosso.')
+        if self.selected in range(len(self.objects)):self.record();self.objects.pop(self.selected);self.sync();self.invalidate('Oggetto rimosso.')
     def fit(self):
         if self.selected in range(len(self.objects)):
-            try:self.objects[self.selected]=fit_object(self.objects[self.selected],self.settings());self.sync();self.invalidate('Oggetto adattato al piano.')
+            try:new=fit_object(self.objects[self.selected],self.settings());self.record();self.objects[self.selected]=new;self.sync();self.invalidate('Oggetto adattato al piano.')
             except Exception as exc:self.error(exc)
+    def center(self):
+        if self.selected in range(len(self.objects)):self.record();self.objects[self.selected]=self.objects[self.selected].move(x=75,y=75);self.sync();self.invalidate('Oggetto centrato sul piatto.')
+    def rotate90(self):
+        if self.selected in range(len(self.objects)):self.record();o=self.objects[self.selected];self.objects[self.selected]=o.move(rz=(o.rz+90)%360);self.sync();self.invalidate('Rotazione di 90° applicata.')
     def reset(self):
-        if self.selected in range(len(self.objects)):self.objects[self.selected]=Placed(self.objects[self.selected].asset);self.sync();self.invalidate('Trasformazioni ripristinate.')
+        if self.selected in range(len(self.objects)):self.record();self.objects[self.selected]=Placed(self.objects[self.selected].asset);self.sync();self.invalidate('Trasformazioni ripristinate.')
     def import_dialog(self):
         paths,_=QFileDialog.getOpenFileNames(self,'Importa modelli 3D',start_dir(),'Modelli 3D (*.stl *.STL *.obj *.OBJ *.3mf *.3MF);;Tutti i file (*)')
         if paths:remember_dir(paths[0]);self.import_paths(paths)
     def drop_files(self,paths):
-        if len(paths)==1 and Path(paths[0]).suffix.lower()=='.blasfemia':self.open_path(paths[0])
+        if len(paths)==1 and Path(paths[0]).suffix.lower() in ('.heretic3d','.blasfemia'):self.open_path(paths[0])
         elif len(paths)==1 and Path(paths[0]).suffix.lower() in ('.gcode','.gco','.g'):self.external_job.emit(paths[0])
         else:self.import_paths(paths)
     def import_paths(self,paths):
@@ -314,15 +368,15 @@ class PrepareWorkspace(QWidget):
             except ValueError:return new,False
         self.work('import',run,'Importazione modelli…')
     def open_dialog(self):
-        path,_=QFileDialog.getOpenFileName(self,'Apri progetto',start_dir(),'Progetto Blasfemia (*.blasfemia)')
+        path,_=QFileDialog.getOpenFileName(self,'Apri progetto',start_dir(),'Progetto Heretic 3D (*.heretic3d *.blasfemia)')
         if path:remember_dir(path);self.open_path(path)
     def open_path(self,path):
         if self.working or self.printing:return
         self.work('project',lambda:(load_project(path,Settings),path),'Apertura progetto…')
     def save_dialog(self):
-        path,_=QFileDialog.getSaveFileName(self,'Salva progetto',self.project_path or str(Path(start_dir())/'Progetto.blasfemia'),'Progetto Blasfemia (*.blasfemia)')
+        path,_=QFileDialog.getSaveFileName(self,'Salva progetto',self.project_path or str(Path(start_dir())/'Progetto.heretic3d'),'Progetto Heretic 3D (*.heretic3d *.blasfemia)')
         if not path:return
-        if not path.lower().endswith('.blasfemia'):path+='.blasfemia'
+        if Path(path).suffix.lower() not in ('.heretic3d','.blasfemia'):path+='.heretic3d'
         remember_dir(path);self.save_to(path)
     def save_to(self,path):
         if not self.objects or self.working or self.printing:return
@@ -355,9 +409,9 @@ class PrepareWorkspace(QWidget):
                 if kind=='slice':data.close()
                 continue
             if kind=='import':
-                self.objects,arranged=data;self.sync(len(self.objects)-1);self.invalidate('Modelli importati.' if arranged else 'Disponi manualmente gli oggetti: spazio insufficiente.')
+                self.record();self.objects,arranged=data;self.sync(len(self.objects)-1);self.invalidate('Modelli importati.' if arranged else 'Disponi manualmente gli oggetti: spazio insufficiente.')
             elif kind=='project':
-                (self.objects,settings),self.project_path=data;self.settings_panel.apply(settings);self.sync(0);self.invalidate('Progetto caricato.')
+                (self.objects,settings),self.project_path=data;self.history.clear();self.future.clear();self.settings_panel.apply(settings);self.sync(0);self.invalidate('Progetto caricato.')
             elif kind=='saved':self.project_path=data;self.set_status('Progetto salvato: '+Path(data).name)
             elif kind=='slice' and not self.cancel.is_set():
                 self.result=data;self.viewport.set_preview(data.preview)
@@ -374,7 +428,7 @@ class PrepareWorkspace(QWidget):
             n=max(1,min(n,len(self.result.preview.layers)));self.viewport.layer=n-1
             self.layer_name.setText(f'Strato {n} / {len(self.result.preview.layers)}  ·  Z {self.result.preview.layers[n-1].z:.2f} mm');self.viewport.update()
     def preview_options(self,*_):
-        self.viewport.cumulative=self.cumulative.isChecked();self.viewport.show_travel=self.travels.isChecked();self.viewport.update()
+        self.viewport.cumulative=self.cumulative.isChecked();self.viewport.show_travel=self.travels.isChecked();self.viewport.hidden_roles={key for key,w in self.role_checks.items() if not w.isChecked()};self.viewport.update()
     def export_dialog(self):
         if not self.result:return
         path,_=QFileDialog.getSaveFileName(self,'Esporta G-code',str(Path(start_dir())/self.result.job.path.name),'G-code (*.gcode *.gco)')

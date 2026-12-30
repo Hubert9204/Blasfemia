@@ -1,4 +1,5 @@
 import os
+import re
 import pty
 import select
 import tempfile
@@ -19,6 +20,8 @@ class VirtualMarlin:
         self.resend=False
         self.closed=False
         self.target=0
+        self.actual=25.0
+        self.position={a:0. for a in "XYZ"}
         self.thread=threading.Thread(target=self.loop,daemon=True)
         self.thread.start()
 
@@ -45,10 +48,17 @@ class VirtualMarlin:
                             os.write(self.master,("Resend: "+prefix.split()[0][1:]+"\n").encode())
                             continue
                         time.sleep(.025)
+                    if cmd=="G28":self.position={a:0. for a in "XYZ"}
+                    if cmd.startswith("G1 "):
+                        for axis,value in re.findall(r"([XYZ])(-?\d+(?:\.\d+)?)",cmd):self.position[axis]=float(value)
                     if cmd.startswith("M104"):
                         self.target=int(cmd.split("S")[1])
                     if cmd.startswith("M105"):
-                        reply=f"ok T:25.00 /{self.target}.00 @:0\n"
+                        reply=f"ok T:{self.actual:.2f} /{self.target}.00 @:0\n"
+                    elif cmd.startswith("M114"):
+                        reply=" ".join(f"{axis}:{value:.2f}" for axis,value in self.position.items())+" E:0.00 Count X:0 Y:0 Z:0\nok\n"
+                    elif cmd.startswith("M119"):
+                        reply="Reporting endstop status\nx_min: TRIGGERED\ny_min: open\nz_min: open\nok\n"
                     elif cmd.startswith("M115"):
                         reply="FIRMWARE_NAME:Marlin 2.0.5 MACHINE_TYPE:Tronxy X1 Custom\nok\n"
                     else:reply="ok\n"

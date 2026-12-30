@@ -70,3 +70,19 @@ La prima prova reale resta la sola connessione a freddo; i controlli fisici e le
 - Il renderer ortografico CPU usa triangoli reali con illuminazione e visualizza segmenti reali del G-code per layer, senza OpenGL. Campionamento dei modelli e percorsi complessi; l'anteprima non è una simulazione fisica e non garantisce assenza di collisioni.
 
 Non verificati: installazione RPM di Qt 6 su Nobara, integrazione dialogo nativo KDE e comportamento su Wayland/NVIDIA reale, stampante fisica e qualità della stampa.
+
+# Test Heretic 3D 0.6.0 — Renderer, supporti, controlli macchina
+
+31 dicembre 2026 — Qt 6 offscreen, vero motore PrusaSlicer CLI 2.8.1 e Printcore 2.2.0 su seriale PTY.
+
+**47 test superati, 0 falliti, 0 saltati, in 30,863 s.**
+
+- Renderer C compilato localmente: verificati occlusione per profondità indipendente dall'ordine dei triangoli, picking del triangolo visibile, continuità tra triangoli, percorsi opachi e occlusione tra strati.
+- Supporti stimati prima dello slicing di una mensola: colonne sotto gli sbalzi, niente colonne dentro il solido, modalità solo dal piano. Anteprima geometrica separata dal motore di slicing; non promette forma identica ai supporti generati.
+- Eventi mouse reali Qt: trascinamento sull'oggetto in 3D, annulla/ripristina, centratura, rotazione rapida, analisi supporti asincrona. Slicing effettivo, slider strati, visibilità categorie e verifica alpha del framebuffer, esportazione.
+- GUI con firmware simulato: M119 interpretato, Home confermato da M114, spostamento X e lettura delle coordinate, rifiuto del movimento fuori piano, blocco estrusore a freddo, estrusione simulata a caldo con M83/G1 E/M82, comandi M106/M107, override M220/M221, M84 e invalidazione della posizione referenziata.
+- Apertura dei progetti precedenti, regressioni dei preset, migrazione launcher e icona, connessione/permessi, annullamento, arresto M112, stampa del G-code effettivo via seriale PTY.
+- Screenshot a 1440×840 e 1100×700; controlli nella colonna macchina scrollabili quando la finestra o la console riducono lo spazio. Verificata accessibilità del tasto sblocco motori anche con console aperta.
+- Sintassi shell e git diff check.
+
+La connessione e i movimenti della versione precedente sono stati confermati dall'utente sulla Tronxy reale. Non sono stati verificati direttamente su hardware i nuovi comandi, il comportamento termico o la stampa fisica, né l'installazione aggiornata sul PC Nobara. Nessun movimento o riscaldamento è stato comandato dalla suite QA.

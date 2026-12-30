@@ -38,7 +38,7 @@ def choose_port(found, selected):
 def connection_message(detail):
     detail = str(detail).lower()
     if "permission denied" in detail or "permesso negato" in detail or "errno 13" in detail:
-        return "Accesso USB negato. Esegui una volta l’installazione di Blasfemia e ricollega la stampante."
+        return "Accesso USB negato. Esegui una volta l’installazione di Heretic 3D e ricollega la stampante."
     if any(x in detail for x in ("busy", "resource busy", "errno 16", "exclusive", "occupata")):
         return "Porta USB occupata. Chiudi gli altri programmi di stampa e riprova."
     if any(x in detail for x in ("no such file", "errno 2", "non esistente", "not found")):
@@ -348,6 +348,21 @@ class Controller:
             self.core.send_now("M400")
             self.core.send_now("M104 S0")
             self.core.send_now("M105")
+        elif name == "tune":
+            # A narrow, validated priority channel for live overrides.
+            if self.state not in {"ready","printing","paused"}:return
+            key,value,verified=args
+            if not verified or isinstance(value,bool) or not isinstance(value,int):raise RuntimeError("Verifica controlli fisici richiesta")
+            limits={"speed":(50,100,"M220"),"flow":(80,110,"M221"),"fan":(0,100,"M106")}
+            if key not in limits:raise RuntimeError("Regolazione sconosciuta")
+            lo,hi,code=limits[key]
+            if not lo<=value<=hi:raise RuntimeError("Regolazione fuori limite")
+            cmd=("M107" if value==0 else f"M106 S{round(value*255/100)}") if key=="fan" else f"{code} S{value}"
+            # Avoid creating an unbounded priority queue during a blocking heat-up.
+            if not self.core.priqueue.empty() and self.state in {"printing","paused"}:
+                self.emit("log","Regolazione non accodata: attendi la risposta ai comandi precedenti.")
+                return
+            self.core.send_now(cmd)
         elif name == "command":
             if self.state != "ready": raise RuntimeError("Controllo manuale solo a stampante pronta")
             commands, verified = args
