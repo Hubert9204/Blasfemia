@@ -1,0 +1,348 @@
+"""Desktop-independent G-code validation and Printrun adapter.
+
+No direct serial protocol implementation: printcore owns numbering, checksums,
+resends and the serial connection. M112 is intentionally out-of-band.
+"""
+from __future__ import annotations
+
+import re
+import time
+import threading
+from pathlib import Path
+from queue import Queue, Empty
+from dataclasses import dataclass
+
+TEMP_LIMIT = 210
+BAUD = 250000
+TEMP = re.compile(r"(?:^|\s)T(?:0)?:\s*([-+]?\d+(?:\.\d+)?)\s*/\s*([-+]?\d+(?:\.\d+)?)", re.I)
+CODE = re.compile(r"^([GMT])\s*(\d+)(?![\d.])", re.I)
+PARAM = re.compile(r"([A-Z])\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))", re.I)
+FATAL = re.compile(r"thermal runaway|heating failed|err: ?max(?:imum)?temp|err: ?min(?:imum)?temp|(?:max|min)temp|printer halted|kill\(\)|M112 called|printer stopped", re.I)
+UNSAFE = {"M42", "M43", "M92", "M112", "M120", "M121", "M206", "M211", "M226", "M302", "M303", "M500", "M501", "M502", "M997", "M999", "M28", "M29", "M30", "M32", "M80", "M81", "M110"}
+ALLOWED_CONSOLE = {"M105", "M115", "M114", "M119", "M503", "M27", "M20", "M21"}
+
+def temperature(line):
+    m = TEMP.search(line)
+    return tuple(map(float, m.groups())) if m else None
+
+def ports():
+    from serial.tools import list_ports
+    candidates = [p for p in list_ports.comports() if p.device.startswith(("/dev/ttyUSB", "/dev/ttyACM"))]
+    return [p.device for p in sorted(candidates, key=lambda p: (p.vid != 0x1A86, p.device))]
+
+def clean_line(raw):
+    return re.sub(r"\([^)]*\)", "", raw.split(";", 1)[0]).strip()
+
+def checked_line(raw, number):
+    s = clean_line(raw)
+    if not s:
+        return None
+    if not s.isascii() or any(ord(c) < 32 and c != "\t" for c in s):
+        raise ValueError(f"Riga {number}: comandi non ASCII o caratteri di controllo")
+    s = s.replace("\t", " ")
+    match = CODE.match(s)
+    if not match or "*" in s:
+        raise ValueError(f"Riga {number}: comando non riconosciuto o già numerato")
+    code = match.group(1).upper() + str(int(match.group(2)))
+    if code in UNSAFE or code.startswith("T") and code != "T0":
+        raise ValueError(f"Riga {number}: {code} non ammesso in un file di stampa")
+    # Keep room for transport line number, space, and checksum in Marlin's
+    # 96-byte command buffer. No truncation.
+    if len(s) > 78:
+        raise ValueError(f"Riga {number}: comando troppo lungo per il buffer AVR")
+    rest = s[match.end():].upper()
+    pairs = [(name.upper(), float(value)) for name, value in PARAM.findall(rest)]
+    params = dict(pairs)
+    if len(params) != len(pairs):
+        raise ValueError(f"Riga {number}: parametri duplicati")
+    if code in {"M104", "M109"}:
+        for name in ("S", "R"):
+            if name in params and not 0 <= params[name] <= TEMP_LIMIT:
+                raise ValueError(f"Riga {number}: temperatura oltre il profilo 0-{TEMP_LIMIT} °C")
+        if not any(k in params for k in ("S", "R")):
+            raise ValueError(f"Riga {number}: temperatura mancante")
+        if any(not re.match(r"\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)", rest[m.end():]) for m in re.finditer(r"[SR]", rest)):
+            raise ValueError(f"Riga {number}: temperatura non interpretabile")
+    if code in {"M140", "M190", "M141", "M191"}:
+        if any(params.get(k, 0) != 0 for k in ("S", "R")):
+            raise ValueError(f"Riga {number}: la X1 non ha piano/camera riscaldati")
+    if code in {"M201", "M203", "M204"}:
+        limits = {"M201":{"X":400,"Y":400,"Z":40,"E":1000},
+                  "M203":{"X":80,"Y":80,"Z":2,"E":25},
+                  "M204":{"P":250,"R":1000,"T":400,"S":250}}[code]
+        if any(k in params and not 0 < params[k] <= v for k,v in limits.items()):
+            raise ValueError(f"Riga {number}: {code} supera il profilo Custom R1; correggere lo slicer")
+    return s
+
+@dataclass
+class Job:
+    path: Path
+    lines: list[str]
+    segments: list[tuple[float,float,float,float]]
+
+def load_job(path):
+    path = Path(path)
+    if path.stat().st_size > 80_000_000:
+        raise ValueError("File troppo grande per la memoria disponibile")
+    lines, preview = [], []
+    x = y = e = 0.0
+    relative = relative_e = False
+    with path.open(encoding="utf-8-sig", errors="strict") as source:
+        for number, raw in enumerate(source, 1):
+            s = checked_line(raw, number)
+            if not s:
+                continue
+            lines.append(s)
+            m = CODE.match(s)
+            code = m.group(1).upper() + str(int(m.group(2)))
+            p = {n.upper():float(v) for n,v in PARAM.findall(s[m.end():])}
+            if code == "G90": relative = relative_e = False
+            elif code == "G91": relative = relative_e = True
+            elif code == "M82": relative_e = False
+            elif code == "M83": relative_e = True
+            elif code == "G92":
+                x,y,e = p.get("X",x),p.get("Y",y),p.get("E",e)
+            elif code in {"G0","G1"}:
+                nx = x + p.get("X",0) if relative else p.get("X",x)
+                ny = y + p.get("Y",0) if relative else p.get("Y",y)
+                ne = e + p.get("E",0) if relative_e else p.get("E",e)
+                if ne > e and (nx,ny)!=(x,y) and len(preview)<25000:
+                    preview.append((x,y,nx,ny))
+                x,y,e = nx,ny,ne
+    if not lines:
+        raise ValueError("Nessun G-code valido")
+    # Wait for the planner, then explicitly switch off the heater. The source
+    # file remains unchanged, and the heatsink fan is never controlled here.
+    lines.extend(["M400", "M104 S0"])
+    return Job(path, lines, preview)
+
+class Controller:
+    """All normal printcore actions are serialized by a worker thread."""
+    def __init__(self, factory=None, gc_factory=None):
+        self.events = Queue()
+        self.requests = Queue()
+        if factory is None:
+            from printrun.printcore import printcore
+            factory = printcore
+        if gc_factory is None:
+            from printrun.gcoder import GCode
+            gc_factory = GCode
+        self.factory, self.gc_factory = factory, gc_factory
+        self.core = None
+        self.state = "disconnected"
+        self.total = 0
+        self.sent = 0
+        self.last_temp = None
+        self.confirmed = False
+        self.fault = threading.Event()
+        self.finished = threading.Event()
+        self.stopping = threading.Event()
+        self.last_rx = 0.
+        self.connect_time = 0.
+        self.last_poll = 0.
+        self.last_progress = 0.
+        self.worker = threading.Thread(target=self._run, daemon=True)
+        self.worker.start()
+
+    def emit(self, kind, value=None):
+        self.events.put((kind,value))
+
+    def status(self, value):
+        self.state = value
+        self.emit("state",value)
+
+    def request(self, name, *args):
+        self.requests.put((name,args))
+
+    def _recv(self, line):
+        line = line.strip()
+        if not line: return
+        self.last_rx = time.monotonic()
+        if line != "ok":
+            self.emit("rx", line)
+        t = temperature(line)
+        if t:
+            self.last_temp = t
+            self.emit("temp",t)
+            if t[0] < 0 or t[0] > 240 or t[1] > TEMP_LIMIT:
+                self.fault.set()
+        if "FIRMWARE_NAME:Marlin" in line:
+            self.confirmed = "MACHINE_TYPE:Tronxy X1 Custom" in line
+            if not self.confirmed:
+                self.emit("error","Il profilo richiede il firmware Tronxy X1 Custom R1")
+        if self.state in {"printing","paused"} and line == "start":
+            self.emit("error","Reset della stampante durante la stampa")
+            self.fault.set()
+        if FATAL.search(line):
+            self.emit("error",line)
+            self.fault.set()
+
+    def _sendcb(self, line, _parsed=None):
+        if line.startswith("N") and self.state in {"printing","paused"}:
+            return
+        self.emit("tx",line)
+
+    def _error(self, error):
+        self.emit("error",str(error))
+        # Recoverable checksum/line errors are handled by printcore.
+        if FATAL.search(str(error)) or any(token in str(error).lower() for token in ("can't write","connection error","disconnected","thread died")):
+            self.fault.set()
+
+    def _disconnect(self):
+        if self.core:
+            self.core.disconnect()
+        self.core = None
+        self.confirmed = False
+        self.last_temp = None
+
+    def _emergency(self, reason):
+        self.status("stopped")
+        self.emit("error",reason + ". Spegnere fisicamente la stampante se non risponde.")
+        c = self.core
+        if c:
+            c.printing = False
+            c.paused = False
+            # This bypasses the acknowledgement queue. R1 has M112 parser.
+            # Firmware kill is not an independent hardware emergency switch.
+            try:
+                if c.printer:
+                    c.printer.write(b"\nM112\n")
+                    self.emit("tx","M112 (emergenza)")
+            except Exception as exc:
+                self.emit("error",f"M112 non consegnato: {exc}")
+            try: self._disconnect()
+            except Exception as exc: self.emit("error",str(exc))
+        self.fault.clear()
+        self.finished.clear()
+
+    def _run(self):
+        while not self.stopping.is_set():
+            try:
+                if self.fault.is_set():
+                    self._emergency("Errore di comunicazione o termico")
+                try: name,args = self.requests.get(timeout=.1)
+                except Empty: name,args = "",()
+                if name: self._handle(name,*args)
+                self._tick()
+            except Exception as exc:
+                self.emit("error",str(exc))
+                if self.state in {"printing","paused"}:
+                    self.fault.set()
+        if self.core:
+            self._disconnect()
+
+    def _handle(self, name, *args):
+        if name == "connect":
+            if self.core is not None: return
+            port, = args
+            self.confirmed = False
+            self.last_temp = None
+            self.finished.clear()
+            self.fault.clear()
+            self.last_rx = self.connect_time = time.monotonic()
+            self.core = self.factory()
+            self.core.recvcb = self._recv
+            self.core.sendcb = self._sendcb
+            self.core.errorcb = self._error
+            self.core.endcb = lambda: self.finished.set()
+            self.core.onlinecb = lambda: self.emit("log","Risposta seriale ricevuta")
+            self.status("connecting")
+            self.core.connect(port,BAUD)
+        elif name == "stop": self._emergency("Arresto richiesto")
+        elif name == "disconnect":
+            if self.state in {"printing","paused","finishing"} or (self.last_temp and self.last_temp[1] > 0):
+                self._emergency("Disconnessione richiesta durante attività")
+            else:
+                self._disconnect()
+                self.status("disconnected")
+        elif name == "close":
+            if self.state in {"printing","paused","finishing"} or (self.last_temp and self.last_temp[1] > 0):
+                self._emergency("Chiusura durante attività")
+            self.stopping.set()
+        elif name == "start":
+            if self.state != "ready": raise RuntimeError("Stampante non pronta")
+            job,verified = args
+            if not verified: raise RuntimeError("Confermare i controlli fisici")
+            if self.last_temp is None or self.last_temp[0] <= 0 or self.last_temp[0] >= 240:
+                raise RuntimeError("Temperatura non plausibile")
+            self.total = len(job.lines)
+            self.sent = 0
+            self.finished.clear()
+            gc = self.gc_factory(job.lines)
+            self.status("printing")
+            if not self.core.startprint(gc):
+                self.status("ready")
+                raise RuntimeError("printcore non ha avviato la stampa")
+        elif name == "pause":
+            if self.state == "printing":
+                self.status("paused")
+                self.core.pause()
+                self.finished.clear()
+        elif name == "resume":
+            if self.state == "paused":
+                self.finished.clear()
+                self.status("printing")
+                self.core.resume()
+        elif name == "command":
+            if self.state != "ready": raise RuntimeError("Controllo manuale solo a stampante pronta")
+            commands, verified = args
+            for cmd in commands:
+                if cmd not in ALLOWED_CONSOLE and not verified:
+                    raise RuntimeError("Confermare i controlli fisici")
+                self.core.send_now(cmd)
+        else:
+            raise ValueError(f"Azione sconosciuta: {name}")
+
+    def _tick(self):
+        c = self.core
+        if not c: return
+        now = time.monotonic()
+        if self.state == "connecting":
+            if c.online and now-self.last_poll>=1.5:
+                c.send_now("M115")
+                c.send_now("M105")
+                self.last_poll=now
+            if c.online and self.confirmed and self.last_temp:
+                self.status("ready")
+            elif now-self.connect_time>25:
+                self._disconnect()
+                self.status("disconnected")
+                self.emit("error","Nessuna risposta Marlin a M115/M105 entro 25 secondi")
+                return
+        if self.state in {"ready","printing","paused","finishing"} and c.read_thread is not None and not c.read_thread.is_alive():
+            self.fault.set()
+            return
+        if self.state in {"ready","printing","paused","finishing"} and now-self.last_poll>=2.:
+            # One request only; never build a backlog while M109 blocks.
+            if c.priqueue.empty() and (self.state != "printing" or c.clear):
+                c.send_now("M105")
+            self.last_poll=now
+        if self.state in {"ready","paused","finishing"} and self.last_temp and self.last_temp[1] > 0 and now-self.last_rx>30:
+            self.fault.set()
+        if self.state == "printing":
+            if not c.online:
+                self.fault.set()
+            if now-self.last_progress>.25:
+                self.sent=max(self.sent, int(c.queueindex))
+                self.emit("progress",(min(self.sent,self.total),self.total))
+                self.last_progress=now
+            if self.finished.is_set():
+                self.finished.clear()
+                if c.paused:
+                    self.status("paused")
+                elif not c.printing and c.queueindex==0 and not self.fault.is_set():
+                    self.emit("progress",(self.total,self.total))
+                    self.status("finishing")
+                    # File includes M400 and M104 S0; require an actual
+                    # subsequent temperature report with target zero.
+                    self.last_temp=None
+                else:
+                    self.fault.set()
+            # M109 may wait several minutes; firmware reports heatup progress.
+            if now-self.last_rx>60: self.fault.set()
+        elif self.state == "finishing":
+            if self.last_temp and self.last_temp[1]==0:
+                self.status("ready")
+                self.emit("log","Trasferimento terminato, target hotend a 0 °C")
+            elif now-self.last_rx>60:
+                self.fault.set()
