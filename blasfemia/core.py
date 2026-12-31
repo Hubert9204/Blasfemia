@@ -6,6 +6,8 @@ resends and the serial connection. M112 is intentionally out-of-band.
 from __future__ import annotations
 
 import os
+import math
+import secrets
 import re
 import time
 import threading
@@ -14,6 +16,14 @@ from queue import Queue, Empty
 from dataclasses import dataclass
 
 TEMP_LIMIT = 210
+# R1: X/Y home outside the nominal bed, Z home at the bed.
+Z_MAX = 150.
+PARK_LIFT = 5.
+PARK_MIN_CLEARANCE = 3.
+PARK_MAX_EXTRA_LIFT = 15.
+PARK_IDLE_LIMIT = 55.
+POSITION = re.compile(r"(?:^|\s)X:\s*(-?\d+(?:\.\d+)?)\s+Y:\s*(-?\d+(?:\.\d+)?)\s+Z:\s*(-?\d+(?:\.\d+)?)", re.I)
+
 BAUD = 250000
 TEMP = re.compile(r"(?:^|\s)T(?:0)?:\s*([-+]?\d+(?:\.\d+)?)\s*/\s*([-+]?\d+(?:\.\d+)?)", re.I)
 CODE = re.compile(r"^([GMT])\s*(\d+)(?![\d.])", re.I)
@@ -131,6 +141,65 @@ def load_job(path):
     lines.extend(["M400", "M104 S0"])
     return Job(path, lines, preview)
 
+class ParkTracker:
+    """Conservative record of commands actually sent in this print.
+    A full home and known Z are required. This is not a collision detector.
+    Unknown commands, coordinate changes and stale motor references inhibit park.
+    """
+    passive = {"G4","G21","M82","M83","M104","M105","M106","M107","M109",
+               "M117","M73","M400","M220","M221","M201","M203","M204","T0"}
+    def __init__(self):
+        self.valid=True;self.homed=False;self.absolute=True
+        self.z=0.;self.max_z=0.;self.last_motion=0.;self.last_number=-1
+    def track(self,line,now):
+        if not self.valid:return
+        line=line.strip()
+        numbered=re.match(r"^N(-?\d+)\s+(.*?)\*\d+$",line)
+        if numbered:
+            number=int(numbered.group(1));line=numbered.group(2)
+            if number<=self.last_number:return
+            self.last_number=number
+        m=CODE.match(line)
+        if not m:self.valid=False;return
+        cmd=m.group(1).upper()+str(int(m.group(2)))
+        params=dict((a.upper(),float(b)) for a,b in PARAM.findall(line[m.end():]))
+        if cmd=="G28":
+            # Never assume a partial or second home establishes a safe Z reference.
+            if line[m.end():].strip() or self.homed:self.valid=False;return
+            self.homed=True;self.z=0.;self.max_z=0.;self.last_motion=now
+        elif cmd=="G90":self.absolute=True
+        elif cmd=="G91":self.absolute=False
+        elif cmd=="G92":
+            if set(params)!={"E"}:self.valid=False
+        elif cmd in ("G0","G1"):
+            if not self.homed or any(k not in "XYZEF" for k in params):self.valid=False;return
+            if "Z" in params:
+                self.z=params["Z"] if self.absolute else self.z+params["Z"]
+                if not 0<=self.z<=Z_MAX+1e-4:self.valid=False;return
+                self.max_z=max(self.max_z,self.z)
+            if any(k in params for k in "XYZ"):self.last_motion=now
+        elif cmd=="M110":
+            # Printcore line counter reset (transport, not machine coordinates).
+            return
+        elif cmd not in self.passive:
+            self.valid=False
+    def target(self,pos,now):
+        if not self.valid or not self.homed or now-self.last_motion>PARK_IDLE_LIMIT:
+            return None,"Riferimento assi non verificabile o scaduto."
+        x,y,z=pos
+        if not all(math.isfinite(v) for v in pos) or not (-4.35<=x<=150.1 and -14.35<=y<=150.1 and 0<=z<=Z_MAX):
+            return None,"Posizione fuori dal volume R1."
+        if abs(z-self.z)>.15:
+            return None,"Quota Z non coerente con i comandi della stampa."
+        # Also clear the highest Z sent, including previous layers and Z-hop.
+        # Avoid a long unexpected move for sequential/multi-height G-code.
+        highest=max(z,self.max_z)
+        target=min(Z_MAX,max(z+PARK_LIFT,highest+PARK_MIN_CLEARANCE))
+        if target-highest<PARK_MIN_CLEARANCE-.001 or target-z>PARK_MAX_EXTRA_LIFT:
+            return None,"Spazio verticale insufficiente per un parcheggio sicuro."
+        return target,""
+
+
 class Controller:
     """All normal printcore actions are serialized by a worker thread."""
     def __init__(self, factory=None, gc_factory=None):
@@ -160,6 +229,18 @@ class Controller:
         self.last_progress = 0.
         self.cancel_sent = False
         self.cancel_started = 0.0
+        self.park = ParkTracker()
+        self.pause_started = None
+        self.cancel_phase = None
+        self.cancel_query_sent = False
+        self.cancel_position = None
+        self.cancel_origin = None
+        self.cancel_target = None
+        self.cancel_park = False
+        self.cancel_motion_error = False
+        self.cancel_marker = ""
+        self.cancel_marker_seen = False
+        self.cancel_temp_verified = False
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
 
@@ -193,13 +274,26 @@ class Controller:
         if self.state in {"printing","paused","cancelling","finishing"} and line == "start":
             self.emit("error","Reset della stampante durante la stampa")
             self.fault.set()
+        if self.state == "cancelling":
+            if re.search(r"unknown command|homing failed|^resend:|^rs\b|^error:",line,re.I):
+                self.cancel_motion_error=True
+            if line==self.cancel_marker:self.cancel_marker_seen=True
+            if self.cancel_marker_seen and self.cancel_phase=="probe" and t and t[1]==0:self.cancel_temp_verified=True
+            if self.cancel_marker_seen and self.cancel_query_sent:
+                match=POSITION.search(line)
+                if match:
+                    values=tuple(map(float,match.groups()))
+                    if all(math.isfinite(v) for v in values):self.cancel_position=values
         if FATAL.search(line):
             self.emit("error",line)
             self.fault.set()
 
     def _sendcb(self, line, _parsed=None):
-        if self.state == "cancelling" and line.strip() == "M104 S0":
-            self.cancel_sent = True
+        if self.state in {"printing","paused"}:
+            self.park.track(line,time.monotonic())
+        if self.state == "cancelling":
+            if line.strip() == "M104 S0":self.cancel_sent=True
+            elif line.strip() == "M114":self.cancel_query_sent=True
         if line.startswith("N") and self.state in {"printing","paused"}:
             return
         self.emit("tx",line)
@@ -321,6 +415,7 @@ class Controller:
             self.total = len(job.lines)
             self.sent = 0
             self.finished.clear()
+            self.park=ParkTracker();self.pause_started=None
             gc = self.gc_factory(job.lines)
             self.status("printing")
             if not self.core.startprint(gc):
@@ -328,26 +423,33 @@ class Controller:
                 raise RuntimeError("printcore non ha avviato la stampa")
         elif name == "pause":
             if self.state == "printing":
+                self.pause_started=time.monotonic()
                 self.status("paused")
                 self.core.pause()
                 self.finished.clear()
         elif name == "resume":
             if self.state == "paused":
+                if self.pause_started is None or time.monotonic()-self.pause_started>PARK_IDLE_LIMIT:self.park.valid=False
+                self.pause_started=None
                 self.finished.clear()
                 self.status("printing")
                 self.core.resume()
         elif name == "cancel":
             if self.state not in {"printing","paused"}:return
-            self.status("cancelling")
+            requested=bool(args[0]) if args else True
+            # A resend in flight or an old pause makes the physical position uncertain.
+            if getattr(self.core,"resendfrom",-1)>=0 or (self.state=="paused" and (self.pause_started is None or time.monotonic()-self.pause_started>PARK_IDLE_LIMIT)):
+                self.park.valid=False
             self.cancel_sent=False;self.cancel_started=time.monotonic()
-            # Stop feeding the print queue. Do not park or issue new motion.
-            # M400 waits for any already planned moves. An active blocking
-            # heat-up can delay these commands; M112 stays available.
+            self.cancel_park=requested;self.cancel_motion_error=False;self.cancel_temp_verified=False
+            self.cancel_origin=self.cancel_target=None
+            # Keep tracking until the print sender has actually stopped.
             self.core.cancelprint()
             self.finished.clear();self.last_temp=None
-            self.core.send_now("M400")
-            self.core.send_now("M104 S0")
-            self.core.send_now("M105")
+            self.status("cancelling")
+            # Switch off heat before the planner barrier. Never control the heatsink fan.
+            # M109 in progress can delay these commands; emergency M112 remains independent.
+            self._cancel_probe("probe",["M104 S0","M107"],"Spegnimento ugello e verifica posizione…",measure_temp=True)
         elif name == "tune":
             # A narrow, validated priority channel for live overrides.
             if self.state not in {"ready","printing","paused"}:return
@@ -373,6 +475,48 @@ class Controller:
         else:
             raise ValueError(f"Azione sconosciuta: {name}")
 
+    def _cancel_probe(self,phase,commands,message,measure_temp=False):
+        self.cancel_phase=phase
+        self.cancel_position=None;self.cancel_query_sent=False
+        # The idle Printcore sender does not await each ACK. A unique M118
+        # echo after M400 distinguishes the following position report from a
+        # previous report (G28 itself emits coordinates on this firmware).
+        self.cancel_marker=f"H3D_PARK_{phase}_{secrets.token_hex(4)}";self.cancel_marker_seen=False
+        self.emit("cancel_status",message)
+        for cmd in [*commands,"M400",f"M118 {self.cancel_marker}",*(["M105"] if measure_temp else []),"M114"]:
+            self.core.send_now(cmd)
+
+    def _cancel_complete(self,parked,reason=""):
+        self.cancel_phase=None;self.cancel_query_sent=False
+        self.status("ready")
+        self.emit("cancelled",(self.sent,self.total,parked,reason))
+        self.emit("log",("Stampa annullata: target 0 °C, Home XY confermato, Z sollevato." if parked else "Stampa annullata: target 0 °C. Parcheggio non completato. "+reason))
+
+    def _cancel_tick(self,now):
+        c=self.core
+        if self.fault.is_set():return
+        if now-self.cancel_started>120 or now-self.last_rx>60 or not c.online:
+            self.fault.set();return
+        if not (self.cancel_sent and self.cancel_temp_verified and self.last_temp and self.last_temp[1]==0 and self.cancel_marker_seen and self.cancel_position is not None and c.priqueue.empty()):return
+        pos=self.cancel_position
+        if self.cancel_phase=="probe":
+            if not self.cancel_park:self._cancel_complete(False,"Richiesto annullamento senza movimento.");return
+            if self.cancel_motion_error:self._cancel_complete(False,"Risposta seriale non affidabile.");return
+            target,reason=self.park.target(pos,now)
+            if target is None:self._cancel_complete(False,reason);return
+            self.cancel_origin=pos;self.cancel_target=target
+            self._cancel_probe("lift",["G90",f"G1 Z{target:.3f} F90"],f"Sollevamento Z a {target:.2f} mm…")
+        elif self.cancel_phase=="lift":
+            if self.cancel_motion_error or any(abs(pos[i]-self.cancel_origin[i])>.15 for i in (0,1)) or abs(pos[2]-self.cancel_target)>.15:
+                self._cancel_complete(False,"Sollevamento Z non confermato: Home XY evitato.");return
+            # R0 disables any extra Z raise in this Marlin version. Never home Z.
+            self._cancel_probe("home",["G28 X Y R0"],"Ritorno a Home XY…")
+        elif self.cancel_phase=="home":
+            # R1 minima are -4.25/-14.25. Accept firmware reporting zero at
+            # the endstops as well (logical coordinates); Z must stay raised.
+            ok=(not self.cancel_motion_error and min(abs(pos[0]+4.25),abs(pos[0]))<=.2 and min(abs(pos[1]+14.25),abs(pos[1]))<=.2 and abs(pos[2]-self.cancel_target)<=.15)
+            self._cancel_complete(ok,"" if ok else "Home XY non confermato. Controlla la posizione.")
+
     def _tick(self):
         c = self.core
         if not c: return
@@ -393,7 +537,7 @@ class Controller:
         if self.state in {"ready","printing","paused","finishing","cancelling"} and c.read_thread is not None and not c.read_thread.is_alive():
             self.fault.set()
             return
-        if self.state in {"ready","printing","paused","finishing","cancelling"} and now-self.last_poll>=2.:
+        if self.state in {"ready","printing","paused","finishing"} and now-self.last_poll>=2.:
             # One request only; never build a backlog while M109 blocks.
             if c.priqueue.empty() and (self.state != "printing" or c.clear):
                 c.send_now("M105")
@@ -422,12 +566,7 @@ class Controller:
             # M109 may wait several minutes; firmware reports heatup progress.
             if now-self.last_rx>60: self.fault.set()
         elif self.state == "cancelling":
-            if self.cancel_sent and self.last_temp and self.last_temp[1]==0 and c.priqueue.empty():
-                self.status("ready")
-                self.emit("cancelled",(self.sent,self.total))
-                self.emit("log","Stampa annullata: target hotend verificato a 0 °C.")
-            elif now-self.cancel_started>120 or now-self.last_rx>60:
-                self.fault.set()
+            self._cancel_tick(now)
         elif self.state == "finishing":
             if self.last_temp and self.last_temp[1]==0:
                 self.status("ready")

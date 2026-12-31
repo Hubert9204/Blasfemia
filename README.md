@@ -3,7 +3,9 @@
 Host di stampa 3D desktop Linux, dedicato alla Tronxy X1 con firmware **Marlin X1 Custom R1**.
 Nessun browser, servizio web, server remoto o scheda SD necessari. L'applicazione non modifica il firmware, non esegue homing o riscaldamento alla connessione.
 
-**Versione 0.8.0 — 31 dicembre 2026: anteprima automatica dei supporti effettivi, confronto orientamenti e regolazioni dei supporti organici.**
+**Versione 0.8.1 — 31 dicembre 2026: annullamento con sollevamento Z e parcheggio Home XY.**
+
+La 0.8.0 ha introdotto anteprima automatica dei supporti effettivi, confronto orientamenti e regolazioni dei supporti organici.
 
 La versione 0.6 ha introdotto manipolazione diretta 3D, renderer opaco e controllo macchina esteso; la 0.7 ha introdotto supporti organici, protezione delle cavità ed esclusioni dipinte.
 
@@ -81,7 +83,7 @@ La prima prova reale consigliata è un modello piccolo. I valori iniziali sono c
 3. La scheda **Movimenti** mostra coordinate XYZ da M114, passi 0,1–20 mm, velocità XY, Home XYZ e sblocco motori. I jog si abilitano dopo Home confermato con M114, con limiti 0–150 mm; dopo 55 s di inattività si richiede un nuovo Home per non usare coordinate con motori potenzialmente disabilitati. **Finecorsa** mostra gli stati M119. In **Filamento** si estrude/ritrae a temperatura impostata e rilevata ≥170 °C e si regola la ventola del pezzo. **Regolazioni** offre velocità 50–100% e flusso 80–110%, anche durante la stampa. I limiti termici restano invariati. Nessun movimento è automatico alla connessione.
 4. Caricare il risultato della preparazione oppure un G-code Marlin affidabile con **Apri G-code**. Il file originale resta invariato; il job aggiunge M400 e M104 S0 in coda.
 5. Premere **Stampa USB** e confermare. Si può sospendere il flusso e riprenderlo; la pausa non ferma istantaneamente i movimenti già accodati e mantiene il riscaldamento. Non muovere la stampante durante la pausa. Non sospendere il PC.
-6. **Annulla stampa** interrompe l'invio del lavoro, attende i movimenti già pianificati e chiede lo spegnimento dell'ugello; attende una risposta con target 0 °C. Non è un arresto istantaneo, specialmente durante un comando di attesa temperatura. Non riprende il lavoro annullato.
+6. **Annulla → Annulla e parcheggia** interrompe l'invio, spegne il riscaldamento e la ventola del pezzo, attende il planner e verifica target 0 °C/posizione. Solleva Z di circa 5 mm (limitato a 150 mm, tenendo conto della quota massima raggiunta) e, soltanto dopo conferma del sollevamento, esegue **Home XY**, lasciando Z alzato. Non esegue Home Z. Il parcheggio viene saltato se i riferimenti non sono affidabili, se mancano almeno 3 mm di margine sopra la quota più alta, se la macchina è inattiva da troppo tempo o se il sollevamento non è confermato. La verifica della posizione è quella dichiarata dal firmware, non una misura fisica indipendente: **assicurati che il percorso XY sia libero da ostacoli, clip, parti sollevate o distaccate**. È disponibile **Annulla senza movimento**. Un'attesa temperatura o i movimenti accodati possono ritardare la procedura; in emergenza usa M112. Non riprende il lavoro annullato. Rimuovi il pezzo prima del successivo Home XYZ o della nuova stampa.
 7. In emergenza usare **ARRESTO M112**, che tenta di interrompere il firmware via seriale anche senza attendere l'ack e disconnette l'app. Il riavvio della stampante sarà richiesto. **Tenere sempre accessibile l'interruttore fisico**; se il comando non arriva, spegnere la macchina. Non lasciare la stampante incustodita.
 
 ### Protezioni e limiti del profilo

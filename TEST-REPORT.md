@@ -118,3 +118,16 @@ Nuovo test Qt: tutte e quattro le schede del controllo macchina a 1440×840 e 11
 - Tutte le regressioni precedenti di USB, sicurezza, slicing, G-code, preview e layout superate. Nessun aggiornamento firmware, nessun comando alla stampante fisica.
 
 Non testati: il vero condotto dell'utente (solo immagini, nessun STL), qualità fisica dei supporti/adesione e resistenza, versione RPM del motore sulla macchina Nobara, risposta di modelli molto complessi. L'orientamento è una ricerca limitata, non garantisce il minimo globale; la protezione geometrica delle cavità non garantisce rimozione fisica di tutti i supporti. L'anteprima automatica esegue uno slicing locale completo e può richiedere tempo.
+
+# Test Heretic 3D 0.8.1 — Annullamento con parcheggio
+
+31 dicembre 2026 — Qt 6 offscreen, Printcore 2.2.0 su seriale PTY e PrusaSlicer CLI 2.8.1 reale.
+
+**68 test distinti superati, 0 falliti, 0 saltati**: suite da 67 in 61,175 s, ultimo test GUI aggiuntivo in 1,789 s.
+- Test PTY con Printcore reale: annullamento in stampa e in pausa; target 0 °C, M107, barriera M400, echo univoco M118 e M114 prima di ogni fase; Z 5 → 10 mm; Home XY soltanto dopo conferma Z, mantenendo Z sollevato (simulati i minimi R1 X=-4,25/Y=-14,25). Nessun Home Z dopo annullamento.
+- Rifiuto del parcheggio con assi non referenziati, quote incompatibili, offset non riconosciuti, inattività, fine corsa Z vicino, o precedente quota troppo alta. Verificata la gestione di resend e movimenti relativi nel tracker. Una risposta di posizione obsoleta prima della barriera non autorizza Home XY.
+- Arresto M112 durante la procedura con risposta M114 mancante: nessun comando XY successivo. Annullamento senza movimento: target 0, nessun Home XY.
+- GUI: le tre scelte del dialogo, sequenza di cancellazione su seriale PTY, stato «Annullata · parcheggiata», quota Z visualizzata e richiesta di liberare il piano prima del nuovo homing.
+- Regressioni precedenti slicing, geometria, orientamenti, supporti, G-code, USB e sicurezza superate.
+
+Il firmware R1 non è modificato. M118, M114, G28 con X/Y e parametro R0 sono stati verificati nel sorgente Marlin 2.0.5 del progetto firmware. Non collaudati il parcheggio su macchina fisica, gli ingombri reali di clip/convogliatore o i passi eventualmente persi dai motori. M114 riporta la posizione logica del firmware, non garantisce il movimento fisico. Prima prova su piano libero, macchina sorvegliata; usare l'annullamento senza movimento in caso di ostacoli, e M112/interruttore fisico in emergenza.

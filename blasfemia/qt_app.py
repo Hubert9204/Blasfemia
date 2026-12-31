@@ -18,7 +18,7 @@ ICON=Path(__file__).parent/'assets'/'blasfemia.png'
 
 class MainWindow(QMainWindow):
     def __init__(self,controller=None):
-        super().__init__();self.controller=controller or Controller();self.state='disconnected';self.job=None;self.loading=False;self.homed=False;self.home_pending=False;self.temp=None;self._closing=False;self.pending_start=False;self.position=None;self.motion_pending=False;self.motion_since=0.;self.motion_stage=0;self.motion_marker=None;self.last_motion=0.
+        super().__init__();self.controller=controller or Controller();self.state='disconnected';self.job=None;self.loading=False;self.homed=False;self.home_pending=False;self.temp=None;self._closing=False;self.pending_start=False;self.position=None;self.motion_pending=False;self.motion_since=0.;self.motion_stage=0;self.motion_marker=None;self.last_motion=0.;self.after_cancel=False
         self.print_started=False;self.elapsed=0.;self.running_since=None;self.print_done=0;self.print_total=0
         self.setWindowTitle('Heretic 3D — Studio di stampa 3D');self.setWindowIcon(QIcon(str(ICON)));self.setMinimumSize(1100,700);self.resize(1440,840)
         central=QWidget();self.setCentralWidget(central);outer=QVBoxLayout(central);outer.setContentsMargins(0,0,0,0);outer.setSpacing(0)
@@ -58,7 +58,7 @@ class MainWindow(QMainWindow):
         if self.state in OFFLINE:
             self.refresh_ports();p=self.port.currentData()
             if not p:QMessageBox.information(self,'USB','Collega la stampante via USB e riprova.');return
-            self.monitor.checked.setChecked(False);self.reset_motion();self.state='connecting';self.refresh();self.controller.request('connect',p)
+            self.monitor.checked.setChecked(False);self.reset_motion();self.after_cancel=False;self.state='connecting';self.refresh();self.controller.request('connect',p)
         else:
             if (self.state in BUSY or self.pending_start or self.motion_pending or (self.temp and self.temp[1]>0)) and not self.confirm('Disconnetti','Disconnettere durante l’attività? Verrà richiesto l’arresto di emergenza.'):return
             self.controller.request('stop' if self.motion_pending else 'disconnect')
@@ -71,8 +71,8 @@ class MainWindow(QMainWindow):
         self.manual([f'M104 S{t}'])
     def home(self):
         if self.state!='ready' or self.pending_start or self.motion_pending or not self.monitor.checked.isChecked():return
-        if not self.confirm('Home XYZ','Hai verificato i finecorsa con M119 e che gli assi siano liberi? Tieni accessibile l’interruttore.'):return
-        self.home_pending=True;self.homed=False;self.begin_motion('G28');self.position=None;self.refresh();self.manual(['G90','G28','M400','M114'])
+        if not self.confirm('Home XYZ','Hai verificato i finecorsa con M119 e che gli assi siano liberi? Rimuovi eventuali pezzi dal piano; tieni accessibile l’interruttore.'):return
+        self.after_cancel=False;self.home_pending=True;self.homed=False;self.begin_motion('G28');self.position=None;self.refresh();self.manual(['G90','G28','M400','M114'])
     def reset_motion(self):
         self.home_pending=self.homed=self.motion_pending=False;self.position=None;self.motion_stage=0;self.motion_marker=None
         if hasattr(self,'monitor'):self.monitor.set_position(None)
@@ -132,9 +132,21 @@ class MainWindow(QMainWindow):
     def start(self):
         if self.state!='ready' or self.pending_start or not self.job or not self.monitor.checked.isChecked() or self.prepare.working or self.home_pending or self.motion_pending:return
         if not self.confirm('Avvia stampa',f'Stampare {self.job.path.name}?\nVerifica che il file sia per X1 0,4 mm, il piano sia libero e resta presente.'):return
-        self.pending_start=True;self.reset_motion();self.elapsed=0.;self.running_since=None;self.print_started=False;self.print_done=0;self.print_total=len(self.job.lines);self.monitor.set_progress(0,self.print_total);self.refresh();self.controller.request('start',self.job,True)
+        self.pending_start=True;self.after_cancel=False;self.reset_motion();self.elapsed=0.;self.running_since=None;self.print_started=False;self.print_done=0;self.print_total=len(self.job.lines);self.monitor.set_progress(0,self.print_total);self.monitor.progress_text.setToolTip('');self.refresh();self.controller.request('start',self.job,True)
+    def choose_cancel_action(self):
+        box=QMessageBox(self);box.setIcon(QMessageBox.Question);box.setWindowTitle('Annulla stampa')
+        box.setText('Interrompere la stampa e liberare il pezzo?')
+        box.setInformativeText('Il riscaldamento viene spento. Se la posizione è verificabile, Z sale di circa 5 mm (entro il limite) e X/Y tornano ai finecorsa. Controlla che il percorso sia libero da pezzi sollevati, clip e ostacoli. Nessun Home Z. I movimenti già accodati possono terminare; in emergenza usa M112.')
+        park=box.addButton('Annulla e parcheggia',QMessageBox.AcceptRole)
+        still=box.addButton('Annulla senza movimento',QMessageBox.DestructiveRole)
+        keep=box.addButton('Continua stampa',QMessageBox.RejectRole)
+        box.setDefaultButton(park);box.setEscapeButton(keep);box.exec()
+        chosen=box.clickedButton()
+        return True if chosen is park else False if chosen is still else None
     def cancel_print(self):
-        if self.state in ('printing','paused') and self.confirm('Annulla stampa','Interrompere il lavoro? I movimenti già accodati possono terminare prima dello spegnimento dell’ugello. Per un arresto immediato usa M112.'):self.controller.request('cancel')
+        if self.state not in ('printing','paused'):return
+        park=self.choose_cancel_action()
+        if park is not None and self.state in ('printing','paused'):self.controller.request('cancel',park)
     def emergency(self):
         self.controller.request('stop');self.monitor.checked.setChecked(False);self.reset_motion();self.note('Richiesto M112. Se non risponde spegnere fisicamente.')
     def refresh(self,*_):
@@ -151,6 +163,7 @@ class MainWindow(QMainWindow):
         if self.state in OFFLINE:hint='Collega la stampante per iniziare.';status='Non connessa'
         elif not checked:hint='1. Verifica fisicamente la macchina e spunta la casella per sbloccare i comandi.';status='Verifica richiesta'
         elif self.motion_pending:hint='Attendi conferma posizione dalla stampante.';status='Movimento…'
+        elif self.after_cancel:hint='Rimuovi il pezzo quando è freddo, prima di eseguire Home XYZ o avviare un nuovo lavoro.';status='Libera il piano'
         elif not self.homed:hint='2. Esegui Home XYZ prima dei movimenti manuali.';status='Home richiesto'
         else:hint='Assi referenziati. Usa i tasti X/Y/Z; passo e velocità sono configurabili.';status='Movimenti pronti'
         if busy:hint='Stampa in corso: movimenti manuali bloccati.';status=STATES[self.state]
@@ -186,7 +199,16 @@ class MainWindow(QMainWindow):
                 if not self._closing:QMessageBox.warning(self,'Connessione USB',data)
             elif kind=='temp':self.temp=data;self.monitor.set_temperature(data);self.refresh()
             elif kind=='progress':self.print_done,self.print_total=data;self.monitor.set_progress(*data)
-            elif kind=='cancelled':self.monitor.progress_text.setText('Annullata · target 0 °C')
+            elif kind=='cancel_status':self.monitor.progress_text.setText(str(data))
+            elif kind=='cancelled':
+                _,_,parked,reason=data
+                last=self.position
+                self.reset_motion();self.after_cancel=True
+                if parked and last:self.position=last;self.monitor.set_position(last)
+                self.monitor.progress_text.setText('Annullata · parcheggiata' if parked else 'Annullata · non parcheggiata')
+                self.monitor.progress_text.setToolTip('Home XY confermato; Z resta sollevato.' if parked else reason)
+                if not parked and reason:self.note(reason)
+                self.refresh()
             elif kind=='job':self.accept_job(data)
             elif kind=='job_error':
                 self.accept_job(None);self.note(data)

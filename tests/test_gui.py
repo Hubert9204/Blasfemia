@@ -208,6 +208,34 @@ class GuiTests(unittest.TestCase):
         self.assertLessEqual(m.log_box.parentWidget().height(),65)
         self.assertEqual(m.machine_scroll.verticalScrollBar().maximum(),0)
 
+    def test_cancel_dialog_and_park_dashboard(self):
+        from PySide6.QtCore import QTimer
+        from blasfemia.core import load_job
+        w=self.window;fw=VirtualMarlin();self.addCleanup(fw.close)
+        def click_dialog(text):
+            def choose():
+                dialog=self.app.activeModalWidget()
+                if dialog:
+                    for b in dialog.buttons():
+                        if b.text()==text:b.click();return
+                QTimer.singleShot(30,choose)
+            QTimer.singleShot(30,choose)
+        for text,expected in (('Continua stampa',None),('Annulla senza movimento',False)):
+            click_dialog(text);self.assertIs(w.choose_cancel_action(),expected)
+        with patch('blasfemia.qt_app.ports',return_value=[fw.port]),tempfile.TemporaryDirectory() as d:
+            w.refresh_ports();w.connect_btn.click();self.wait(lambda:w.state=='ready',30)
+            w.show_page(1);w.monitor.checked.setChecked(True)
+            path=Path(d)/'park.gcode'
+            path.write_text('G90\nG28\nM104 S200\nG1 Z5 F90\n'+'\n'.join(f'G1 X{i%100} Y5 F600' for i in range(250)))
+            w.accept_job(load_job(path))
+            with patch.object(w,'confirm',return_value=True):w.start()
+            self.wait(lambda:w.state=='printing' and fw.target==200 and len(fw.numbered)>8)
+            click_dialog('Annulla e parcheggia');w.monitor.buttons['cancel'].click()
+            self.wait(lambda:w.state=='ready' and w.monitor.progress_text.text()=='Annullata · parcheggiata',20)
+            self.assertIn('G28 X Y R0',fw.commands);self.assertEqual(fw.position['Z'],10)
+            self.assertFalse(w.homed);self.assertEqual(w.monitor.positions['Z'].text(),'10.00')
+            self.assertIn('Rimuovi il pezzo',w.monitor.control_hint.text())
+            self.assertFalse(w.monitor.buttons['jogZ1'].isEnabled())
     def test_usb_dashboard_with_simulated_firmware(self):
         w=self.window
         fw=VirtualMarlin();self.addCleanup(fw.close)
