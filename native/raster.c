@@ -65,7 +65,7 @@ void strokes(int w,int h,int n,const float *v,const uint32_t *colors,const float
  * bounded limit; overfull or inconsistent rays are deliberately not estimated.
  * Flags: +1 upward, -1 downward steep, -2 downward overhang. */
 void support_hits(int n,const float *v,int grid,float step,int limit,float threshold,
-                  float *heights,int8_t *flags,uint8_t *counts) {
+                  float *heights,int8_t *flags,uint8_t *counts,const uint8_t *blocked) {
     for(int i=0;i<n;++i,v+=9) {
         float ax=v[0],ay=v[1],az=v[2],bx=v[3],by=v[4],bz=v[5],cx=v[6],cy=v[7],cz=v[8];
         float nx=(by-ay)*(cz-az)-(bz-az)*(cy-ay);
@@ -73,7 +73,7 @@ void support_hits(int n,const float *v,int grid,float step,int limit,float thres
         float nz=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
         float len=sqrtf(nx*nx+ny*ny+nz*nz);
         if(!isfinite(len)||fabsf(nz)<1e-9f) continue;
-        int8_t type=nz>0?1:(-nz/len>=threshold?-2:-1);
+        int8_t type=nz>0?1:(!blocked[i]&&-nz/len>=threshold?-2:-1);
         int x0=lower(fmin3(ax,bx,cx)/step,grid),x1=upper(fmax3(ax,bx,cx)/step,grid);
         int y0=lower(fmin3(ay,by,cy)/step,grid),y1=upper(fmax3(ay,by,cy)/step,grid);
         float den=(by-cy)*(ax-cx)+(cx-bx)*(ay-cy);

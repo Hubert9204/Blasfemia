@@ -18,6 +18,7 @@ class Viewport(QWidget):
     face=Signal(int,int)
     imported=Signal(list)
     support_ready=Signal(object,object)
+    support_painted=Signal(int,object,bool)
     support_status=Signal(str)
     def __init__(self,parent=None):
         super().__init__(parent)
@@ -26,7 +27,8 @@ class Viewport(QWidget):
         self.yaw=-.73;self.pitch=.68;self.zoom=1.;self.pan=np.zeros(2);self.drag=None;self.drag_kind=None;self.editable=True;self.tool='move';self.drag_axis=None
         self.external_segments=[];self.line_width=.45;self.hidden_roles=set()
         self._geometry=None;self._geometry_key=None;self._path_key=None;self._path_data=None;self._frame=None;self._factor=1;self._offsets=[];self._gizmos={}
-        self.analysis_mode='solid';self.support_angle=45;self.support_spacing=2.5;self.support_gap=.2;self.only_bed=False;self.support_enabled=False
+        self.analysis_mode='solid';self.support_angle=40;self.support_spacing=3.5;self.support_gap=.25;self.only_bed=True;self.support_enabled=False
+        self.paint_radius=18;self.paint_erase=False;self._paint_object=-1;self._paint_faces=set();self.show_support_model=True;self._cursor=None
         self._support_key=None;self._support_mesh=None;self._support_pending=False;self._support_running=False;self._support_count=0
         self.support_timer=QTimer(self);self.support_timer.setSingleShot(True);self.support_timer.timeout.connect(self.calculate_support);self.support_ready.connect(self.receive_support)
     def set_objects(self,objects,selected=-1):
@@ -37,7 +39,9 @@ class Viewport(QWidget):
     def set_preview(self,preview):
         self.preview=preview;self.layer=0;self._path_key=None;self._path_data=None;self.update()
     def set_tool(self,tool):
-        self.tool=tool;self.update()
+        self.tool=tool
+        if tool!='block' and self.pitch<.18:self.pitch=.18
+        self.update()
     def set_analysis(self,mode):
         self.analysis_mode=mode;self.schedule_support();self.update()
     def support_options(self,settings):
@@ -74,8 +78,9 @@ class Viewport(QWidget):
             if isinstance(result,Exception):self.support_status.emit('Stima supporti non disponibile: '+str(result))
             else:
                 self._support_mesh,self._support_count=result;self._support_key=key
-                mode='attivi' if self.support_enabled else 'disattivati: ipotesi'
-                self.support_status.emit(f'Supporti {mode} · {self._support_count} celle stimate · conferma dopo slicing')
+                mode='dal piano' if self.only_bed else 'ovunque'
+                if not self.support_enabled:mode+=' (ipotetici, disattivati)'
+                self.support_status.emit(f'Zone candidate · {mode} · {self._support_count} celle stimate; i supporti reali possono essere diversi')
                 self.update()
         if self._support_pending:self._support_pending=False;self.schedule_support()
     def camera(self,top=False):
@@ -127,7 +132,10 @@ class Viewport(QWidget):
                 for line in coords:self.path(p,line,'#536c7d' if i%50==0 else '#3a5060',.85)
             if self.mode=='model':
                 self.draw_selection(p);self.draw_models(p);self.draw_gizmo(p)
+                if self.tool=='block' and self.editable and self._cursor is not None:
+                    p.setPen(QPen(QColor('#dba4ff' if not self.paint_erase else '#e5edf5'),1.8));p.setBrush(Qt.NoBrush);p.drawEllipse(self._cursor,self.paint_radius,self.paint_radius)
             elif self.mode=='paths':self.draw_paths(p)
+            elif self.mode=='support_paths':self.draw_support_paths(p)
             else:self.draw_external(p)
             p.setFont(QFont('Sans Serif',9));o=np.array([42.,self.height()-45]);mat,_=self.camera_matrix()
             for v,name,color in ((np.array([1,0,0]),'X','#ef8284'),(np.array([0,1,0]),'Y','#6fdfad'),(np.array([0,0,1]),'Z','#77b6ed')):
@@ -161,17 +169,27 @@ class Viewport(QWidget):
         self._frame=frame
         image=QImage(frame.image.data,frame.w,frame.h,frame.w*4,QImage.Format_ARGB32)
         p.setRenderHint(QPainter.SmoothPixmapTransform,True);p.drawImage(QRectF(self.rect()),image)
-    def draw_models(self,p):
+    def model_frame(self,analysis=True):
         data=self.geometry()
-        if data is None:self._frame=None;return
+        if data is None:return None
         a,n,ids=data;frame=self.frame();palette=np.array([[109,187,190],[126,165,222],[185,160,222],[147,196,156]],np.float32)
         color=palette[ids%len(palette)];color[ids==self.selected]=[242,174,88]
-        if self.analysis_mode!='solid':
+        if analysis and self.analysis_mode!='solid':
             overhang=(n[:,2]<-math.cos(math.radians(self.support_angle))+.00001)&(a[:,:,2].mean(axis=1)>.25)
             color[overhang]=[242,84,86]
+        if analysis and (self.tool=='block' or self.analysis_mode!='solid'):
+            for i,o in enumerate(self.objects):
+                marked=o.blocked
+                if i==self._paint_object and self.drag_kind=='paint':
+                    marked=marked.difference(self._paint_faces) if self.paint_erase else marked.union(self._paint_faces)
+                if marked:color[np.asarray(tuple(marked),dtype=np.int64)+self._offsets[i]]=[198,120,246]
         frame.triangles(self.project3(a,self._factor),self.shade(n,color),np.arange(len(a),dtype=np.int32))
-        if self.analysis_mode=='support' and self._support_mesh is not None and len(self._support_mesh):
+        if analysis and self.tool!='block' and self.analysis_mode=='support' and self._support_mesh is not None and len(self._support_mesh):
             s=self._support_mesh;frame.triangles(self.project3(s,self._factor),self.shade(normals(s),np.tile([104,221,158],(len(s),1))),np.full(len(s),-1,np.int32))
+        return frame
+    def draw_models(self,p):
+        frame=self.model_frame()
+        if frame is None:self._frame=None;return
         self.blit(p,frame)
     def draw_selection(self,p):
         if self.selected not in range(len(self.objects)):return
@@ -195,13 +213,15 @@ class Viewport(QWidget):
     def path_data(self):
         if not self.preview or not self.preview.layers:return None
         i=max(0,min(self.layer,len(self.preview.layers)-1))
-        key=(id(self.preview),i,self.cumulative,self.show_travel,tuple(sorted(self.hidden_roles)),self.line_width)
+        key=(id(self.preview),i,self.cumulative,self.show_travel,tuple(sorted(self.hidden_roles)),self.line_width,self.mode)
         if self._path_key==key:return self._path_data
         parts=[];colors=[];widths=[]
         for layer in (self.preview.layers[:i+1] if self.cumulative else [self.preview.layers[i]]):
             current=layer is self.preview.layers[i]
             for role,arr in layer.roles.items():
-                if role in self.hidden_roles or (role=='Viaggio' and not self.show_travel):continue
+                if self.mode=='support_paths':
+                    if role!='Supporti':continue
+                elif role in self.hidden_roles or (role=='Viaggio' and not self.show_travel):continue
                 a=np.frombuffer(arr,dtype=np.float32).reshape(-1,4);n=len(a)
                 if not n:continue
                 v=np.empty((n,2,3),np.float32);v[:,0,:2]=a[:,:2];v[:,1,:2]=a[:,2:];v[:,:,2]=layer.z
@@ -215,6 +235,14 @@ class Viewport(QWidget):
         if data is None:self._frame=None;return
         v,colors,width=data;frame=self.frame();scale=self.viewport_scale()*self._factor
         frame.strokes(self.project3(v,self._factor),colors,np.maximum(.7,width*scale*.5),scale);self.blit(p,frame)
+    def draw_support_paths(self,p):
+        frame=self.model_frame(False) if self.show_support_model else None
+        if frame is None:frame=self.frame()
+        data=self.path_data()
+        if data is not None:
+            v,colors,width=data;scale=self.viewport_scale()*self._factor
+            frame.strokes(self.project3(v,self._factor),colors,np.maximum(.7,width*scale*.5),scale)
+        self.blit(p,frame)
     def draw_external(self,p):
         if not self.external_segments:return
         a=np.asarray(self.external_segments,np.float32);v=np.zeros((len(a),2,3),np.float32);v[:,0,:2]=a[:,:2];v[:,1,:2]=a[:,2:]
@@ -233,8 +261,18 @@ class Viewport(QWidget):
             d=b-a;t=np.clip((v-a)@d/(d@d),0,1)
             if t>.2 and np.linalg.norm(v-a-d*t)<9:return name
         return None
+    def paint_at(self,pos):
+        if self._frame is None or self._paint_object not in range(len(self.objects)):return
+        f=self._factor;r=max(1,int(self.paint_radius*f));x=int(pos.x()*f);y=int(pos.y()*f);frame=self._frame
+        x0=max(0,x-r);x1=min(frame.w,x+r+1);y0=max(0,y-r);y1=min(frame.h,y+r+1)
+        if x1<=x0 or y1<=y0:return
+        yy,xx=np.ogrid[y0:y1,x0:x1]
+        ids=np.unique(frame.pick[y0:y1,x0:x1][(xx-x)**2+(yy-y)**2<=r*r])
+        lo,hi=self._offsets[self._paint_object:self._paint_object+2]
+        self._paint_faces.update(map(int,ids[(ids>=lo)&(ids<hi)]-lo))
     def mousePressEvent(self,e):
-        pos=e.position();self.setFocus();self.drag=pos;self.drag_kind=None;self.drag_axis=None
+        pos=e.position();self._cursor=pos;self.setFocus();self.drag=pos;self.drag_kind=None;self.drag_axis=None
+        if e.button()==Qt.RightButton and self.mode=='model' and self.editable and self.tool=='block':self.drag_kind='orbit';return
         if e.button()==Qt.RightButton and self.mode=='model' and self.editable:
             hit=self.hit(pos)
             if hit:
@@ -252,10 +290,19 @@ class Viewport(QWidget):
             if self.drag_axis and self.selected in range(len(self.objects)):self.drag_kind='move'
             elif hit:
                 self.selection.emit(hit[0]);self.drag_kind=self.tool
+                if self.tool=='block':
+                    self.drag_kind='paint';self._paint_object=hit[0];self._paint_faces=set();self.paint_at(pos);self.update()
             if self.drag_kind in ('move','rotate','scale'):self.gesture_started.emit()
     def mouseMoveEvent(self,e):
-        if self.drag is None:return
-        pos=e.position();dx=pos.x()-self.drag.x();dy=pos.y()-self.drag.y();self.drag=pos
+        pos=e.position();self._cursor=pos
+        if self.drag is None:
+            if self.tool=='block':self.update()
+            return
+        dx=pos.x()-self.drag.x();dy=pos.y()-self.drag.y();self.drag=pos
+        if self.drag_kind=='paint':
+            steps=max(1,math.ceil(math.hypot(dx,dy)/max(1,self.paint_radius/2)))
+            for i in range(steps+1):self.paint_at(QPointF(pos.x()-dx*i/steps,pos.y()-dy*i/steps))
+            self.update();return
         if self.drag_kind in ('move','rotate','scale') and self.selected in range(len(self.objects)) and self.editable:
             o=self.objects[self.selected]
             if self.drag_kind=='move':
@@ -268,11 +315,16 @@ class Viewport(QWidget):
             else:self.transformed.emit(self.selected,{'scale':max(.1,min(500,o.scale*math.exp(np.clip(-dy*.009,-2,2))))})
         elif self.drag_kind=='pan':self.pan+=np.array([dx,dy])
         elif self.drag_kind=='orbit':
-            self.yaw+=dx*.009;self.pitch=max(.18,min(math.pi/2,self.pitch-dy*.009))
+            self.yaw+=dx*.009;self.pitch=max(-math.pi/2 if self.tool=='block' or self.mode=='support_paths' else .18,min(math.pi/2,self.pitch-dy*.009))
         self.update()
     def mouseReleaseEvent(self,e):
+        if self.drag_kind=='paint':
+            if self._paint_faces:self.support_painted.emit(self._paint_object,tuple(self._paint_faces),self.paint_erase)
+            self._paint_faces=set();self._paint_object=-1
         if self.drag_kind in ('move','rotate','scale'):self.gesture_finished.emit()
         self.drag=None;self.drag_kind=None;self.drag_axis=None;self.schedule_support();self.update()
+    def leaveEvent(self,e):
+        self._cursor=None;self.update();super().leaveEvent(e)
     def keyPressEvent(self,e):
         delta={Qt.Key_Left:(-1,0),Qt.Key_Right:(1,0),Qt.Key_Up:(0,1),Qt.Key_Down:(0,-1)}.get(e.key())
         if delta and self.mode=='model' and self.editable and self.selected in range(len(self.objects)):

@@ -91,3 +91,16 @@ La connessione e i movimenti della versione precedente sono stati confermati dal
 
 31 dicembre 2026 — **48 test superati, 0 falliti, 0 saltati, 33,174 s.**
 Nuovo test Qt: tutte e quattro le schede del controllo macchina a 1440×840 e 1100×700, con console aperta/chiusa. Verificati margini interni, altezza dei pulsanti, accessibilità tramite scorrimento, riduzione console e assenza di necessità di scroll verticale a 1440×840 con console chiusa. Nessuna modifica ai preset, al G-code, al protocollo seriale o al firmware.
+
+# Test Heretic 3D 0.7.0 — Supporti e cavità
+
+31 dicembre 2026 — Qt 6 offscreen, PrusaSlicer CLI 2.8.1 reale, Printcore 2.2.0 su seriale PTY.
+
+**54 test superati, 0 falliti, 0 saltati, 37,163 s.**
+
+- Condotto cavo rettangolare aperto alle estremità (24 × 24 × 16 mm): confrontando i segmenti classificati Supporti nel canale interno nel G-code reale, il profilo precedente produce 580 segmenti; il profilo organico senza protezione cavità e senza salto ponti ne produce 5037; attivando la protezione cavità ne produce 0 sia con salto ponti sia senza. Non è una misura del volume o una verifica della qualità del ponte fisicamente stampato.
+- Due mensole distinte con supporti griglia: 789/792 segmenti prima e 0/783 dopo le esclusioni sulla prima, mantenendo i supporti dell'altra e il numero di strati. I blocchi per faccia sono effettivamente interpretati dal motore, non soltanto mostrati nella preview.
+- Protezione geometrica: identifica le facce interne rivolte verso il basso nel condotto sintetico e non blocca nessuna faccia della mensola aperta; stima colonnare rispetta i blocker espliciti.
+- Round-trip di blocker, rotazione, specchio e appoggio faccia; geometria sorgente immutata, rifiuto indici fuori intervallo.
+- Qt: selezione delle facce visibili dal basso, pittura con eventi mouse reali, gomma, annulla/ripristina, visualizzazione dei soli segmenti supporto effettivi con/nascondendo il modello, riuso del G-code e invalidazione a ogni modifica. Screenshot controllato; regressioni layout, seriale, esportazione e slicing.
+- Il nuovo algoritmo campiona l'occlusione geometrica: non verifica l'accessibilità dei supporti, non identifica tutte le cavità, non prova la stampabilità degli sbalzi. Il modello concreto dell'utente non era disponibile come STL; non testati quel pezzo, la qualità di stampa, la rimozione fisica, la versione locale del motore sulla X1 o il comportamento senza ventola del pezzo. Protezioni termiche/USB e firmware invariati.

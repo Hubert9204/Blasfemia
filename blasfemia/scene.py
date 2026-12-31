@@ -119,6 +119,7 @@ class Placed:
     rz: float=0
     mirror_x: bool=False
     mirror_y: bool=False
+    blocked: frozenset[int]=frozenset()
 
     def __post_init__(self):
         for v in (self.x,self.y,self.scale,self.rx,self.ry,self.rz):
@@ -126,6 +127,8 @@ class Placed:
         if not .1<=self.scale<=500 or not -300<=self.x<=450 or not -3600<=self.rx<=3600 or not -3600<=self.ry<=3600 or not -3600<=self.rz<=3600 or not -300<=self.y<=450:
             raise ValueError('Trasformazione fuori dai limiti.')
         if type(self.mirror_x)!=bool or type(self.mirror_y)!=bool:raise ValueError('Specchiatura non valida.')
+        if not isinstance(self.blocked,frozenset) or any(type(i) is not int or not 0<=i<self.asset.count for i in self.blocked):
+            raise ValueError('Superfici escluse non valide.')
 
     @cached_property
     def local(self):
@@ -210,6 +213,33 @@ def write_plate(path,objects):
             rec=np.zeros(o.asset.count,dtype=RECORD);rec['vertices']=o.world();f.write(rec.tobytes())
 
 
+def write_painted_plate(path,objects,cancel=None):
+    """Write geometry and native PrusaSlicer face-level support blockers.
+    No imported 3MF metadata, scripts or profiles are copied. The 3MF
+    unsplit BLOCKER state is 2 << 2 = hex 8 (Prusa painting format v1).
+    """
+    with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+        z.writestr('_rels/.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
+        with z.open('3D/3dmodel.model','w') as stream:
+            def write(t):stream.write(t.encode('ascii'))
+            write('<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06" unit="millimeter"><metadata name="slic3rpe:Version3mf">1</metadata><metadata name="slic3rpe:FdmSupportsPaintingVersion">1</metadata><resources>')
+            for obj_id,o in enumerate(objects,1):
+                if cancel and cancel.is_set():raise ValueError('Slicing annullato.')
+                vertices,indices=np.unique(o.world().reshape(-1,3),axis=0,return_inverse=True)
+                faces=indices.reshape(-1,3)
+                write(f'<object id="{obj_id}" type="model"><mesh><vertices>')
+                for at in range(0,len(vertices),4096):
+                    if cancel and cancel.is_set():raise ValueError('Slicing annullato.')
+                    write(''.join(f'<vertex x="{x:.9g}" y="{y:.9g}" z="{zz:.9g}"/>' for x,y,zz in vertices[at:at+4096]))
+                write('</vertices><triangles>')
+                for at in range(0,len(faces),4096):
+                    if cancel and cancel.is_set():raise ValueError('Slicing annullato.')
+                    write(''.join(f'<triangle v1="{a}" v2="{b}" v3="{c}"'+(' slic3rpe:custom_supports="8"' if i in o.blocked else '')+'/>' for i,(a,b,c) in enumerate(faces[at:at+4096],at)))
+                write('</triangles></mesh></object>')
+            write('</resources><build>'+''.join(f'<item objectid="{i}"/>' for i in range(1,len(objects)+1))+'</build></model>')
+
+
 def save_project(path,objects,settings):
     """Portable native project; all geometry and settings, no external paths or scripts."""
     settings.validate()
@@ -219,11 +249,14 @@ def save_project(path,objects,settings):
         with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED) as z:
             manifest={'version':1,'settings':asdict(settings),'objects':[]}
             asset_ids={}
-            for o in objects:
+            for object_index,o in enumerate(objects):
                 aid=asset_ids.get(id(o.asset))
                 if aid is None:
                     aid=f'models/{len(asset_ids)}.stl';asset_ids[id(o.asset)]=aid;z.writestr(aid,stl_data(o.asset.triangles))
-                manifest['objects'].append({'asset':aid,'name':o.asset.name,**{k:getattr(o,k) for k in ('x','y','scale','rx','ry','rz','mirror_x','mirror_y')}})
+                entry={'asset':aid,'name':o.asset.name,**{k:getattr(o,k) for k in ('x','y','scale','rx','ry','rz','mirror_x','mirror_y')}}
+                if o.blocked:
+                    mark=f'blockers/{object_index}.bin';z.writestr(mark,np.asarray(sorted(o.blocked),dtype='<u4').tobytes());entry['blockers']=mark
+                manifest['objects'].append(entry)
             z.writestr('project.json',json.dumps(manifest,ensure_ascii=False))
         os.replace(tmp,dest)
     finally:
@@ -234,16 +267,21 @@ def load_project(path,settings_type):
     if Path(path).stat().st_size>MAX_BYTES*2:raise ValueError('Progetto troppo grande.')
     with zipfile.ZipFile(path) as z:
         infos=z.infolist()
-        if len(infos)>MAX_OBJECTS+1 or len({i.filename for i in infos})!=len(infos) or sum(i.file_size for i in infos)>MAX_BYTES*2:raise ValueError('Archivio progetto non valido o troppo grande.')
+        if len(infos)>2*MAX_OBJECTS+1 or len({i.filename for i in infos})!=len(infos) or sum(i.file_size for i in infos)>MAX_BYTES*2:raise ValueError('Archivio progetto non valido o troppo grande.')
         if z.getinfo('project.json').file_size>100_000:raise ValueError('Metadati progetto troppo grandi.')
         doc=json.loads(z.read('project.json'))
         if doc.get('version')!=1 or not 1<=len(doc['objects'])<=MAX_OBJECTS:raise ValueError('Versione progetto non supportata.')
         settings=settings_type(**doc['settings']).validate();assets={};objects=[]
-        for obj in doc['objects']:
-            obj=dict(obj);aid=obj.pop('asset');name=obj.pop('name')
+        for object_index,obj in enumerate(doc['objects']):
+            obj=dict(obj);aid=obj.pop('asset');name=obj.pop('name');blockers=obj.pop('blockers',None)
             if not isinstance(aid,str) or not aid.startswith('models/') or not aid.endswith('.stl') or z.getinfo(aid).file_size>MAX_BYTES:raise ValueError('Modello del progetto non valido.')
             if aid not in assets:assets[aid]=stl_bytes(name,z.read(aid))
-            objects.append(Placed(assets[aid],**obj))
+            if blockers is not None:
+                if blockers!=f'blockers/{object_index}.bin' or z.getinfo(blockers).file_size%4 or z.getinfo(blockers).file_size>assets[aid].count*4:
+                    raise ValueError('Superfici escluse del progetto non valide.')
+                blocked=frozenset(map(int,np.frombuffer(z.read(blockers),dtype='<u4')))
+            else:blocked=frozenset()
+            objects.append(Placed(assets[aid],blocked=blocked,**obj))
         if sum(o.asset.count for o in objects)>MAX_TRIANGLES:raise ValueError('Piano troppo complesso.')
         # Unfinished/out-of-bounds projects remain editable; slicing validates again.
         return objects,settings

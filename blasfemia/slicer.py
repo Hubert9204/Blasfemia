@@ -125,7 +125,7 @@ def setting_ranges():
         'first_speed':(5,30,'Velocità primo strato'), 'outer_speed':(10,45,'Parete esterna'),
         'infill_speed':(10,60,'Velocità riempimento'), 'z_hop':(0,1,'Sollevamento Z'),
         'support_threshold':(0,80,'Angolo supporti'), 'support_gap':(.1,.4,'Distanza Z supporti'),
-        'support_spacing':(1,8,'Spaziatura supporti'), 'skirts':(0,3,'Linee skirt'),
+        'support_spacing':(1,8,'Spaziatura supporti'), 'support_xy_gap':(.2,1.2,'Distanza XY supporti'), 'skirts':(0,3,'Linee skirt'),
         'skirt_distance':(1,10,'Distanza skirt'), 'price_kg':(0,1000,'Costo kg'),
         'density':(.5,2,'Densità filamento'),
         'fill_angle':(0,360,'Angolo riempimento'),'infill_overlap':(0,50,'Sovrapposizione riempimento'),
@@ -167,11 +167,14 @@ class Settings:
     infill_speed: float = 35
     z_hop: float = 0
     wipe: bool = False
-    support_style: str = 'grid'
-    support_threshold: int = 0
-    support_gap: float = .2
-    support_spacing: float = 2.5
-    support_buildplate_only: bool = False
+    support_style: str = 'organic'
+    support_threshold: int = 40
+    support_gap: float = .25
+    support_spacing: float = 3.5
+    support_buildplate_only: bool = True
+    support_xy_gap: float = .5
+    support_skip_bridges: bool = True
+    support_protect_cavities: bool = True
     skirts: int = 0
     skirt_distance: float = 6
     ironing: bool = False
@@ -192,8 +195,8 @@ class Settings:
     bridge_flow: int = 100
     min_layer_time: int = 5
     volumetric_limit: float = 6
-    support_interface_layers: int = 3
-    support_interface_spacing: float = 0
+    support_interface_layers: int = 2
+    support_interface_spacing: float = .25
     brim_type: str = 'outer_only'
     brim_gap: float = 0
 
@@ -204,7 +207,7 @@ class Settings:
             val = getattr(self,key)
             if isinstance(val,bool) or not isinstance(val,(int,float)) or not math.isfinite(val) or not low <= val <= high or (key in integers and int(val) != val):
                 raise ValueError(f"{label}: valore consentito {low:g}–{high:g}.")
-        for key in ('support','wipe','support_buildplate_only','ironing','outer_first','extra_perimeters','avoid_crossing','retract_crossing_only'):
+        for key in ('support','wipe','support_buildplate_only','ironing','outer_first','extra_perimeters','avoid_crossing','retract_crossing_only','support_skip_bridges','support_protect_cavities'):
             if type(getattr(self,key)) is not bool:raise ValueError(f'{key}: seleziona sì o no.')
         for key,choices in {
             'infill_pattern':('gyroid','rectilinear','grid','honeycomb','cubic','triangles','concentric','lightning','adaptivecubic'),
@@ -257,7 +260,7 @@ def profile(settings: Settings) -> str:
         'enable_dynamic_fan_speeds':'0', 'min_print_speed':'10','slowdown_below_layer_time':v(s.min_layer_time),
         'skirts':v(s.skirts), 'skirt_distance':v(s.skirt_distance), 'brim_width':v(s.brim), 'brim_type':s.brim_type, 'brim_separation':v(s.brim_gap),
         'support_material':'1' if s.support else '0', 'support_material_auto':'1',
-        'support_material_speed':v(min(s.speed,30)), 'support_material_interface_speed':'80%',
+        'support_material_speed':v(min(s.speed,30)), 'support_material_xy_spacing':v(s.support_xy_gap), 'dont_support_bridges':'1' if s.support_skip_bridges else '0', 'support_material_interface_speed':'80%',
         'support_material_contact_distance':v(s.support_gap), 'support_material_buildplate_only':'1' if s.support_buildplate_only else '0', 'support_material_style':s.support_style,'support_material_threshold':v(s.support_threshold),'support_material_spacing':v(s.support_spacing), 'support_material_interface_layers':v(s.support_interface_layers),'support_material_interface_spacing':v(s.support_interface_spacing),
         'machine_limits_usage':'time_estimate_only', 'remaining_times':'0',
         'machine_max_feedrate_x':'80,80', 'machine_max_feedrate_y':'80,80', 'machine_max_feedrate_z':'2,2', 'machine_max_feedrate_e':'25,25',
@@ -353,7 +356,7 @@ def slice_scene(objects, settings, cancel=None, engine=None):
 
 def _slice(mesh, settings, cancel=None, engine=None, objects=None):
     if objects is not None:
-        from .scene import validate_scene, write_plate
+        from .scene import validate_scene, write_plate, write_painted_plate
         validate_scene(objects,settings)
     else:settings.validate(mesh)
     engine = engine or find_engine()
@@ -364,7 +367,14 @@ def _slice(mesh, settings, cancel=None, engine=None, objects=None):
     proc = None
     try:
         source = folder/'model.stl'
-        if objects is not None:write_plate(source,objects)
+        if objects is not None:
+            painted=objects
+            if settings.support and settings.support_protect_cavities and settings.support_buildplate_only:
+                from .raster import occluded_support_faces
+                painted=[o.move(blocked=o.blocked|occluded_support_faces(o,cancel)) for o in objects]
+            if settings.support and any(o.blocked for o in painted):
+                source=folder/'model.3mf';write_painted_plate(source,painted,cancel)
+            else:write_plate(source,objects)
         else:
             if mesh.path.stat().st_size>MAX_STL: raise SliceError("Il modello è diventato troppo grande.")
             shutil.copyfile(mesh.path,source)

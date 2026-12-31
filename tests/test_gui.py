@@ -83,8 +83,39 @@ class GuiTests(unittest.TestCase):
         self.assertIsNone(p.result)
         # Support preview did not start the slicer or change the source geometry.
         self.assertFalse(p.working)
+    @unittest.skipUnless(find_engine(),'Motore CLI richiesto')
+    def test_paint_blockers_and_real_support_preview(self):
+        from blasfemia.scene import Placed
+        from test_raster import overhang_asset
+        p=self.window.prepare;p.objects=[Placed(overhang_asset(),scale=50)];p.sync(0)
+        p.settings_panel.widgets['support'].setChecked(True)
+        p.settings_panel.widgets['support_skip_bridges'].setChecked(False)
+        p.buttons['block'].click();v=p.viewport;v.orient(0,-.7);v.fit();self.app.processEvents()
+        # Paint an actual visible face while looking from below; one gesture/undo.
+        obj=p.objects[0];normals=np.cross(obj.world()[:,1]-obj.world()[:,0],obj.world()[:,2]-obj.world()[:,0])
+        candidates=np.where((normals[:,2]<0)&(obj.world()[:,:,2].mean(axis=1)>1))[0]
+        yy,xx=np.where(np.isin(v._frame.pick,candidates));self.assertGreater(len(xx),20)
+        j=len(xx)//2;point=QPoint(round(xx[j]/v._factor),round(yy[j]/v._factor))
+        QTest.mouseClick(v,Qt.LeftButton,pos=point);self.app.processEvents()
+        marked=p.objects[0].blocked;self.assertTrue(marked);self.assertTrue(marked.intersection(map(int,candidates)))
+        p.undo();self.assertFalse(p.objects[0].blocked);p.redo();self.assertEqual(p.objects[0].blocked,marked)
+        p.paint_erase.setChecked(True);QTest.mouseClick(v,Qt.LeftButton,pos=point);self.app.processEvents()
+        self.assertLess(len(p.objects[0].blocked),len(marked));p.clear_blocks();self.assertFalse(p.objects[0].blocked)
+        p.paint_erase.setChecked(False);p.buttons['move'].click()
+        errors=[]
+        with patch.object(QMessageBox,'warning',side_effect=lambda *a,**k:errors.append(str(a))):
+            p.buttons['check_support'].click();self.wait(lambda:not p.working,120)
+        self.assertFalse(errors,errors);self.assertIsNotNone(p.result)
+        self.assertEqual(v.mode,'support_paths');self.assertTrue(p.show_support_model.isVisible())
+        segments=sum(len(l.roles.get('Supporti',()))//4 for l in p.result.preview.layers)
+        self.assertGreater(segments,0);self.assertEqual(len(v.path_data()[0]),segments)
+        self.snap('actual-supports');p.show_support_model.setChecked(False);self.app.processEvents();self.snap('actual-supports-isolated')
+        self.assertFalse(v.show_support_model)
+        original=p.result;p.buttons['check_support'].click();self.assertIs(p.result,original)
+        p.set_view('model');p.paint_support(0,tuple(map(int,candidates)),False);self.assertIsNone(p.result)
+        self.assertIsNone(self.window.job)
     def test_layout_and_settings(self):
-        p=self.window.prepare;self.assertEqual(len(p.settings_panel.widgets),54)
+        p=self.window.prepare;self.assertEqual(len(p.settings_panel.widgets),57)
         p.settings_panel.advanced.setChecked(True);self.assertTrue(all(not cell.isHidden() for cell,_,_ in p.settings_panel.rows.values()))
         p.settings_panel.search.setText('retrazione');self.assertTrue(any(not cell.isHidden() for cell,_,_ in p.settings_panel.rows.values()));self.assertTrue(any(cell.isHidden() for cell,_,_ in p.settings_panel.rows.values()))
         p.settings_panel.search.clear();p.settings_panel.advanced.setChecked(False)

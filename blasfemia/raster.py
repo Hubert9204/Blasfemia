@@ -32,7 +32,7 @@ def library():
         dll=ctypes.CDLL(str(BINARY));i=ctypes.c_int;p=ctypes.c_void_p;f=ctypes.c_float
         dll.triangles.argtypes=[i,i,i,p,p,p,p,p,p];dll.triangles.restype=None
         dll.strokes.argtypes=[i,i,i,p,p,p,f,p,p];dll.strokes.restype=None
-        dll.support_hits.argtypes=[i,p,i,f,i,f,p,p,p];dll.support_hits.restype=None
+        dll.support_hits.argtypes=[i,p,i,f,i,f,p,p,p,p];dll.support_hits.restype=None
         _lib=dll
     return _lib
 
@@ -62,6 +62,38 @@ def normals(triangles):
     length=np.linalg.norm(n,axis=1);length[length<1e-12]=1
     return n/length[:,None]
 
+def occluded_support_faces(obj,cancel=None):
+    """Conservative candidate blockers for downward faces shielded from the bed.
+    Require all interior probes (including near every vertex) to be at least
+    0.8 mm above a lower surface of the same object. Four neighbouring depth
+    samples must agree. Not a topology/printability or accessibility proof.
+    """
+    t=np.ascontiguousarray(obj.world(),np.float32)
+    scale=4 # 0.25 mm cells
+    dim=150*scale+2
+    v=t.copy();v[:,:,:2]*=scale;v[:,:,:2]+=1
+    frame=Frame(dim,dim)
+    frame.triangles(v,np.zeros(len(v),np.uint32),np.arange(len(v),dtype=np.int32))
+    candidates=np.flatnonzero((normals(t)[:,2]<-.05)&(t[:,:,2].min(axis=1)>.8))
+    # Sample a triangular lattice near the corners and across the full face.
+    probes=np.array([(a/6,b/6,1-(a+b)/6) for a in range(1,5) for b in range(1,6-a)],np.float32)
+    probes=np.vstack((probes,[[.9,.05,.05],[.05,.9,.05],[.05,.05,.9]]))
+    blocked=[]
+    for start in range(0,len(candidates),8192):
+        if cancel and cancel.is_set():raise ValueError('Slicing annullato.')
+        ids=candidates[start:start+8192]
+        xyz=np.einsum('pi,tij->tpj',probes,t[ids])
+        pix=xyz[:,:,:2]*scale+.5
+        ij=np.floor(pix).astype(np.int32)
+        inside=np.all((ij>=0)&(ij<dim-1),axis=(1,2))
+        xx=np.clip(ij[:,:,0],0,dim-2);yy=np.clip(ij[:,:,1],0,dim-2)
+        depth=np.maximum.reduce([frame.depth[yy,xx],frame.depth[yy+1,xx],frame.depth[yy,xx+1],frame.depth[yy+1,xx+1]])
+        # This is deliberately labelled a sampled heuristic, not a cavity proof.
+        good=inside&np.all(depth<xyz[:,:,2]-.8,axis=1)
+        blocked.extend(map(int,ids[good]))
+    return frozenset(blocked)
+
+
 def support_columns(objects,angle=45,spacing=2.5,gap=.2,only_bed=False):
     """Sample vertical free-space intervals under downward overhangs.
     Approximation only; not generated supports. Assumes watertight oriented mesh.
@@ -71,7 +103,9 @@ def support_columns(objects,angle=45,spacing=2.5,gap=.2,only_bed=False):
     threshold=math.cos(math.radians(angle or 45))
     for obj in objects:
         tri=np.ascontiguousarray(obj.world(),np.float32)
-        library().support_hits(len(tri),_ptr(tri),grid,step,limit,threshold,_ptr(heights),_ptr(flags),_ptr(counts))
+        blocked=np.zeros(len(tri),np.uint8)
+        if obj.blocked:blocked[list(obj.blocked)]=1
+        library().support_hits(len(tri),_ptr(tri),grid,step,limit,threshold,_ptr(heights),_ptr(flags),_ptr(counts),_ptr(blocked))
     out=[]
     for y,x in zip(*np.where((counts>0)&(counts<=limit))):
         k=int(counts[y,x]);z=heights[y,x,:k];f=flags[y,x,:k];order=np.argsort(z);base=0.;open_space=True;cell=[]
@@ -81,7 +115,7 @@ def support_columns(objects,angle=45,spacing=2.5,gap=.2,only_bed=False):
                 if not open_space:
                     cell=[];break
                 if flag==-2 and h-base>gap+.3 and (not only_bed or base<.001):
-                    cell.append(((x+.5)*step,(y+.5)*step,max(0,base+(.15 if base>0 else 0)),h-gap,step*.65))
+                    cell.append(((x+.5)*step,(y+.5)*step,max(0,base+(.15 if base>0 else 0)),h-gap,min(step*.45,1.0)))
                 open_space=False
             else:
                 if open_space:

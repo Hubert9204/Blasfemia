@@ -51,3 +51,10 @@ L'integrazione SD e le modifiche al firmware non fanno parte di questo aggiornam
 - Identità Heretic 3D, launcher migrato, compatibilità dei progetti e profili precedenti.
 
 Restano aperti: layer variabili, modifica/riparazione/taglio mesh, modificatori per oggetto, scala non uniforme, nesting a sagoma, piani multipli, profili macchina/materiali generalizzati, calibrazioni guidate, supporti dipinti, preview per velocità o portata, storico/coda e trasferimento su SD. Non viene dichiarata parità con slicer maturi.
+
+## 0.7.0 — Supporti più selettivi e verificabili
+
+- Preset organici con solo dal piano, salto ponti riconosciuti, soglia 40°, distanze Z/XY e interfaccia più aperta. Nuovi controlli per distanza XY e ponti effettivamente inoltrati al motore.
+- Protezione facoltativa delle superfici rivolte verso il basso geometricamente coperte da altra parte dello stesso oggetto: esclusioni native del motore nel 3MF temporaneo, non solo nel rendering; non garantisce riconoscimento di ogni cavità.
+- Pittura manuale di blocker per faccia visibile, gomma, annulla/ripristina, salvataggio per oggetto. Vista dal basso, vista isolata di supporti e verifica di tutti gli strati sul G-code effettivo.
+- Restano da implementare pittura di supporti forzati, volumi blocker, analisi di estraibilità topologica, controllo lunghezza dei ponti in base al materiale e calibrazione fisica. Le 57 impostazioni comprendono 56 valori/toggle del profilo e il nuovo controllo geometrico in Heretic 3D.

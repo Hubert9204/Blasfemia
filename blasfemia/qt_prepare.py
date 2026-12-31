@@ -17,13 +17,13 @@ from .three_mf import read_3mf
 from .profiles import BUILTINS,load_profiles,save_profile
 from .toolpaths import COLORS
 
-BASIC={'layer','first_layer','walls','top_layers','bottom_layers','infill','infill_pattern','speed','travel','retraction','retract_speed','temperature','first_temperature','fan','flow','support','support_style','support_buildplate_only','support_threshold','support_gap','support_spacing','brim','skirts'}
+BASIC={'layer','first_layer','walls','top_layers','bottom_layers','infill','infill_pattern','speed','travel','retraction','retract_speed','temperature','first_temperature','fan','flow','support','support_style','support_buildplate_only','support_threshold','support_gap','support_spacing','support_xy_gap','support_skip_bridges','support_protect_cavities','brim','skirts'}
 ENUM_LABELS={'gyroid':'Giroide','rectilinear':'Rettilineo','grid':'Griglia','honeycomb':'Nido d’ape','cubic':'Cubico','triangles':'Triangoli','concentric':'Concentrico','lightning':'Fulmine','adaptivecubic':'Cubico adattivo','arachne':'Arachne','classic':'Classico','aligned':'Allineata','nearest':'Più vicina','rear':'Posteriore','random':'Casuale','monotonic':'Monotona','monotoniclines':'Linee monotone','hilbertcurve':'Curva di Hilbert','snug':'Aderenti','organic':'Organici','outer_only':'Solo esterno','inner_only':'Solo interno','outer_and_inner':'Interno ed esterno'}
 GROUP_DIVISIONS={
     'Qualità':{'layer':'Risoluzione','walls':'Struttura','infill':'Riempimento','wall_generator':'Pareti e finitura','top_pattern':'Superfici','xy_comp':'Compensazioni'},
     'Velocità':{'speed':'Velocità','retraction':'Retrazione','bridge_speed':'Ponti e spostamenti'},
     'Materiale':{'temperature':'Temperature','fan':'Raffreddamento e flusso','density':'Consumo materiale','bridge_flow':'Limiti materiale'},
-    'Supporti':{'support':'Supporti automatici','brim':'Adesione al piano','support_interface_layers':'Interfaccia supporti','brim_type':'Finitura brim'},
+    'Supporti':{'support':'Supporti automatici','support_gap':'Rimozione e distanze','brim':'Adesione al piano','support_interface_layers':'Interfaccia supporti','brim_type':'Finitura brim'},
 }
 
 def normalized(s):return ''.join(c for c in unicodedata.normalize('NFKD',s.lower()) if not unicodedata.combining(c))
@@ -75,6 +75,9 @@ class SettingsPanel(QWidget):
                     w.setCurrentIndex(w.findData(default));w.currentIndexChanged.connect(self.changed);w.setMinimumWidth(116);w.setMaximumWidth(145);r.addWidget(w)
                 else:
                     lo,hi,_=ranges[key];w=spin(kind,lo,hi,default);w.setFixedWidth(97);w.valueChanged.connect(self.changed);r.addWidget(w)
+                if key in ('support_buildplate_only','support_skip_bridges','support_protect_cavities','support_xy_gap','support_gap','support_threshold','support_interface_spacing'):
+                    tips={'support_buildplate_only':'Evita supporti che partono dal modello. Non garantisce che un condotto aperto resti libero.','support_protect_cavities':'Con Solo dal piano, esclude automaticamente le superfici verso il basso coperte da altra geometria. È una stima: disattivala se impedisce supporti necessari. Verifica i percorsi effettivi.','support_skip_bridges':'Non genera supporti sotto i ponti riconosciuti dal motore. Con ponti lunghi o senza ventola del pezzo controlla il risultato.','support_xy_gap':'Distanza laterale dal modello: più spazio facilita la rimozione.','support_gap':'Più distanza verticale facilita la rimozione ma può peggiorare la faccia inferiore.','support_threshold':'Angolo dalla superficie orizzontale: valori minori generano meno supporti. 0 = automatico.','support_interface_spacing':'Spazio tra linee dell’interfaccia: 0 crea un’interfaccia piena.'}
+                    w.setToolTip(tips[key]);text.setToolTip(tips[key])
                 self.widgets[key]=w;self.rows[key]=(cell,name,title);section_rows.append(key);layout.addWidget(cell)
             if section is not None:self.sections[section]=section_rows
             layout.addStretch();scroll.setWidget(content);self.tabs.addTab(scroll,title);self.pages.append(scroll)
@@ -176,22 +179,30 @@ class PrepareWorkspace(QWidget):
         tools,_t=panel('toolbar',(9,7,9,7),0);tools.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Maximum);tl=row(5);_t.addLayout(tl)
         self.model_btn=self.action('Modello','model',lambda:self.set_view('model'),'compact');self.model_btn.setCheckable(True);tl.addWidget(self.model_btn)
         self.preview_btn=self.action('Percorsi','preview',lambda:self.set_view('paths'),'compact');self.preview_btn.setCheckable(True);tl.addWidget(self.preview_btn)
+        self.actual_support_btn=self.action('Supporti reali','actual_support',lambda:self.set_view('support_paths'),'compact');self.actual_support_btn.setCheckable(True);tl.addWidget(self.actual_support_btn)
         tl.addStretch(1);tl.addWidget(self.action('3D','iso',lambda:self.viewport.camera(False),'compact','Vista ortografica orbitale'))
         tl.addWidget(self.action('XY','top',lambda:self.viewport.camera(True),'compact','Vista dall’alto'))
         tl.addWidget(self.action('Adatta vista','zoom',lambda:self.viewport.fit(),'compact','Inquadra modelli'))
         self.manipulation=QWidget();ml=QVBoxLayout(self.manipulation);ml.setContentsMargins(0,5,0,0);ml.setSpacing(5)
         modes=row(4)
         self.tool_buttons={}
-        for name,key,tip in (('Sposta','move','Trascina direttamente il modello sul piatto, anche in 3D'),('Ruota','rotate','Trascina orizzontalmente per ruotare intorno a Z'),('Scala','scale','Trascina verso l’alto per ingrandire'),('Orbita','orbit','Trascina per ruotare la camera')):
+        for name,key,tip in (('Sposta','move','Trascina direttamente il modello sul piatto, anche in 3D'),('Ruota','rotate','Trascina orizzontalmente per ruotare intorno a Z'),('Scala','scale','Trascina verso l’alto per ingrandire'),('Orbita','orbit','Trascina per ruotare la camera'),('Escludi','block','Dipingi le superfici che non devono ricevere supporti')):
             w=self.action(name,key,lambda checked=False,k=key:self.set_tool(k),'compact',tip);w.setCheckable(True);self.tool_buttons[key]=w;modes.addWidget(w)
         modes.addStretch(1);modes.addWidget(self.action('↶','undo',self.undo,'compact','Annulla modifica al piatto'));modes.addWidget(self.action('↷','redo',self.redo,'compact','Ripristina modifica al piatto'));ml.addLayout(modes)
         ar=row(6);ar.addWidget(label('Vista','small'));self.analysis=QComboBox()
         for name,key in (('Modello solido','solid'),('Sbalzi critici','overhang'),('Supporti stimati','support')):self.analysis.addItem(name,key)
         self.analysis.setToolTip('Mostra gli sbalzi o una stima geometrica dei supporti prima dello slicing');self.analysis.currentIndexChanged.connect(self.analysis_changed);ar.addWidget(self.analysis,1)
-        self.analysis_info=label('','small',True);ml.addLayout(ar);ml.addWidget(self.analysis_info);self.analysis_info.hide();_t.addWidget(self.manipulation);cl.addWidget(tools)
-        self.viewport=Viewport();self.viewport.selection.connect(self.select_from_view);self.viewport.moved.connect(self.move_from_view);self.viewport.transformed.connect(self.transform_from_view);self.viewport.gesture_started.connect(self.begin_gesture);self.viewport.gesture_finished.connect(self.end_gesture);self.viewport.face.connect(self.face_from_view);self.viewport.imported.connect(self.drop_files);self.viewport.support_status.connect(self.analysis_status);cl.addWidget(self.viewport,1);self.set_tool('move')
+        self.analysis_info=label('','small',True);ml.addLayout(ar);ml.addWidget(self.analysis_info);self.analysis_info.hide()
+        self.paint_controls=QWidget();pr=row(7);self.paint_controls.setLayout(pr)
+        pr.addWidget(label('Pennello','small'));self.brush=QComboBox()
+        for name,value in (('Piccolo',8),('Medio',18),('Grande',32)):self.brush.addItem(name,value)
+        self.brush.setCurrentIndex(1);self.brush.currentIndexChanged.connect(self.paint_options);pr.addWidget(self.brush)
+        self.paint_erase=QCheckBox('Gomma');self.paint_erase.toggled.connect(self.paint_options);pr.addWidget(self.paint_erase);pr.addStretch()
+        pr.addWidget(self.action('Azzera zone','clear_blocks',self.clear_blocks,'compact','Cancella le esclusioni dell’oggetto selezionato'));ml.addWidget(self.paint_controls);self.paint_controls.hide();_t.addWidget(self.manipulation);cl.addWidget(tools)
+        self.viewport=Viewport();self.viewport.selection.connect(self.select_from_view);self.viewport.moved.connect(self.move_from_view);self.viewport.transformed.connect(self.transform_from_view);self.viewport.gesture_started.connect(self.begin_gesture);self.viewport.gesture_finished.connect(self.end_gesture);self.viewport.face.connect(self.face_from_view);self.viewport.imported.connect(self.drop_files);self.viewport.support_status.connect(self.analysis_status);self.viewport.support_painted.connect(self.paint_support);cl.addWidget(self.viewport,1);self.set_tool('move')
         self.layer_card,lc=panel('toolbar',(12,9,12,9),6);r=row();self.layer_name=label('Strato —','heading');r.addWidget(self.layer_name);r.addStretch()
         self.cumulative=QCheckBox('Strati precedenti');self.cumulative.setChecked(True);self.cumulative.toggled.connect(self.preview_options);r.addWidget(self.cumulative)
+        self.show_support_model=QCheckBox('Mostra modello');self.show_support_model.setChecked(True);self.show_support_model.toggled.connect(self.preview_options);r.addWidget(self.show_support_model);self.show_support_model.hide()
         self.travels=QCheckBox('Viaggi');self.travels.toggled.connect(self.preview_options);r.addWidget(self.travels);lc.addLayout(r)
         self.slider=QSlider(Qt.Horizontal);self.slider.setRange(1,1);self.slider.valueChanged.connect(self.layer_changed);lc.addWidget(self.slider)
         legend=QGridLayout();legend.setHorizontalSpacing(8);legend.setVerticalSpacing(4);self.role_checks={}
@@ -203,6 +214,7 @@ class PrepareWorkspace(QWidget):
         right,rl=panel('inspector',(13,12,13,12),9);right.setMinimumWidth(320);right.setMaximumWidth(430);split.addWidget(right)
         self.settings_panel=SettingsPanel();self.settings_panel.modified.connect(self.settings_changed);rl.addWidget(self.settings_panel,1)
         rl.addWidget(divider());self.slice_btn=self.action('Esegui slicing','slice',self.start_slice,'primary','Ctrl+R');self.slice_btn.setMinimumHeight(37);rl.addWidget(self.slice_btn)
+        rl.addWidget(self.action('Verifica supporti','check_support',self.check_support,'compact','Esegue lo slicing reale e isola i supporti, senza avviare la stampa'))
         self.progress=QProgressBar();self.progress.setRange(0,0);self.progress.setTextVisible(False);self.progress.hide();rl.addWidget(self.progress)
         self.cancel_btn=self.action('Annulla operazione','cancel',self.cancel_work,'compact');self.cancel_btn.hide();rl.addWidget(self.cancel_btn)
         split.setSizes([225,690,340]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0)
@@ -221,11 +233,11 @@ class PrepareWorkspace(QWidget):
     def refresh(self):
         editing=not self.working and not self.printing and not self.closed
         selected=self.selected in range(len(self.objects));has=bool(self.objects);result=self.result is not None
-        states={'import':editing,'open':editing,'save':editing and has,'arrange':editing and has,'duplicate':editing and selected,'fit':editing and selected,'delete':editing and selected,'reset':editing and selected,'center':editing and selected,'rotate90':editing and selected,'undo':editing and bool(self.history),'redo':editing and bool(self.future),'move':editing,'rotate':editing,'scale':editing,'orbit':True,'slice':editing and has,'cancel':self.working and self.work_kind=='slice','export':editing and result,'print':editing and result,'model':True,'preview':result,'iso':True,'top':True,'zoom':True}
+        states={'import':editing,'open':editing,'save':editing and has,'arrange':editing and has,'duplicate':editing and selected,'fit':editing and selected,'delete':editing and selected,'reset':editing and selected,'center':editing and selected,'rotate90':editing and selected,'undo':editing and bool(self.history),'redo':editing and bool(self.future),'move':editing,'rotate':editing,'scale':editing,'orbit':True,'block':editing and has,'clear_blocks':editing and selected and bool(self.objects[self.selected].blocked),'check_support':editing and has and self.settings_panel.widgets['support'].isChecked(),'actual_support':result,'slice':editing and has,'cancel':self.working and self.work_kind=='slice','export':editing and result,'print':editing and result,'model':True,'preview':result,'iso':True,'top':True,'zoom':True}
         for key,b in self.buttons.items():b.setEnabled(states[key])
         self.settings_panel.setEnabled(editing);self.list.setEnabled(editing)
         self.viewport.editable=editing and self.viewport.mode=='model'
-        self.analysis.setEnabled(editing and has)
+        self.analysis.setEnabled(editing and has and self.viewport.tool!='block')
         for w in self.transforms.values():w.setEnabled(editing and selected)
         self.progress.setVisible(self.working);self.cancel_btn.setVisible(self.working and self.work_kind=='slice')
         self.empty.setVisible(not has);self.count.setText(str(len(self.objects)))
@@ -249,11 +261,16 @@ class PrepareWorkspace(QWidget):
         if status:self.set_status(status)
         self.refresh()
     def set_view(self,mode):
-        if mode=='paths' and not self.result:return
-        old=self.viewport.mode;self.viewport.mode=mode;self.model_btn.setChecked(mode=='model');self.preview_btn.setChecked(mode=='paths')
-        self.layer_card.setVisible(mode=='paths');self.manipulation.setVisible(mode=='model');self.viewport.editable=mode=='model' and not self.working and not self.printing
-        if mode=='paths' and old!=mode:self.viewport.camera(False)
+        if mode in ('paths','support_paths') and not self.result:return
+        old=self.viewport.mode;self.viewport.mode=mode;self.model_btn.setChecked(mode=='model');self.preview_btn.setChecked(mode=='paths');self.actual_support_btn.setChecked(mode=='support_paths')
+        self.layer_card.setVisible(mode in ('paths','support_paths'));self.manipulation.setVisible(mode=='model');self.show_support_model.setVisible(mode=='support_paths');self.travels.setVisible(mode=='paths');
+        for control in self.role_checks.values():control.setVisible(mode=='paths')
+        self.viewport.editable=mode=='model' and not self.working and not self.printing
+        if mode in ('paths','support_paths') and old=='model':self.viewport.camera(False)
         self.update_hint()
+        if mode=='support_paths' and self.result:
+            count=sum(len(l.roles.get('Supporti',()))//4 for l in self.result.preview.layers)
+            self.hint.setText(f'{count} segmenti di supporto'+(' (anteprima parziale)' if self.result.preview.truncated else '')+' · Nascondi il modello per verificare le zone interne')
         self.viewport.update()
     def sync(self,index=None):
         self._mute=True
@@ -298,14 +315,28 @@ class PrepareWorkspace(QWidget):
         if not self.future:return
         self.history.append((tuple(self.objects),self.selected));objs,index=self.future.pop();self.objects=list(objs);self.sync(index);self.invalidate('Modifica ripristinata.')
     def set_tool(self,key):
-        self.viewport.set_tool(key)
+        self.viewport.set_tool(key);self.paint_controls.setVisible(key=='block')
+        if key=='block':self.analysis.setCurrentIndex(self.analysis.findData('overhang'))
+        self.analysis.setEnabled(key!='block' and bool(self.objects) and not self.working and not self.printing)
         for k,b in self.tool_buttons.items():b.setChecked(k==key)
         self.update_hint()
     def update_hint(self):
         if not hasattr(self,'hint'):return
+        if self.viewport.mode=='support_paths':self.hint.setText('Percorsi effettivi · togli Mostra modello per vedere le zone interne · scorri gli strati');return
         if self.viewport.mode=='paths':self.hint.setText('Rotella: zoom · trascina: orbita · deseleziona un colore per isolare il percorso');return
-        hints={'move':'Trascina modello o frecce X/Y per spostarlo · frecce tastiera ±1 mm (Maiusc ±5 mm)','rotate':'Trascina orizzontalmente per ruotare Z · rotazioni XYZ precise a sinistra','scale':'Trascina su/giù per scalare uniformemente · valore preciso a sinistra','orbit':'Trascina per orbitare · Maiusc + trascina per panoramica · rotella per zoom'}
-        self.hint.setText(hints[self.viewport.tool]+' · Clic destro: appoggia faccia')
+        hints={'move':'Trascina modello o frecce X/Y per spostarlo · frecce tastiera ±1 mm (Maiusc ±5 mm)','rotate':'Trascina orizzontalmente per ruotare Z · rotazioni XYZ precise a sinistra','scale':'Trascina su/giù per scalare uniformemente · valore preciso a sinistra','orbit':'Trascina per orbitare · Maiusc + trascina per panoramica · rotella per zoom','block':'Dipingi con il tasto sinistro: viola = supporti esclusi. Tasto destro: orbita. Gomma: riabilita le superfici'}
+        self.hint.setText(hints[self.viewport.tool]+('' if self.viewport.tool=='block' else ' · Clic destro: appoggia faccia'))
+    def paint_options(self,*_):
+        if hasattr(self,'viewport'):
+            self.viewport.paint_radius=self.brush.currentData();self.viewport.paint_erase=self.paint_erase.isChecked();self.viewport.update()
+    def paint_support(self,index,faces,erase):
+        if self.working or self.printing or index not in range(len(self.objects)):return
+        obj=self.objects[index];blocked=obj.blocked.difference(faces) if erase else obj.blocked.union(faces)
+        if blocked==obj.blocked:return
+        self.record();self.objects[index]=obj.move(blocked=frozenset(blocked));self.sync(index);self.invalidate(f'{len(blocked)} facce escluse · ricalcola i supporti.')
+    def clear_blocks(self):
+        if self.selected in range(len(self.objects)):
+            self.paint_support(self.selected,tuple(self.objects[self.selected].blocked),True)
     def analysis_changed(self,*_):
         if hasattr(self,'viewport'):self.viewport.set_analysis(self.analysis.currentData())
     def analysis_status(self,message):
@@ -345,7 +376,7 @@ class PrepareWorkspace(QWidget):
     def rotate90(self):
         if self.selected in range(len(self.objects)):self.record();o=self.objects[self.selected];self.objects[self.selected]=o.move(rz=(o.rz+90)%360);self.sync();self.invalidate('Rotazione di 90° applicata.')
     def reset(self):
-        if self.selected in range(len(self.objects)):self.record();self.objects[self.selected]=Placed(self.objects[self.selected].asset);self.sync();self.invalidate('Trasformazioni ripristinate.')
+        if self.selected in range(len(self.objects)):self.record();self.objects[self.selected]=self.objects[self.selected].move(x=75,y=75,scale=100,rx=0,ry=0,rz=0,mirror_x=False,mirror_y=False);self.sync();self.invalidate('Trasformazioni ripristinate.')
     def import_dialog(self):
         paths,_=QFileDialog.getOpenFileNames(self,'Importa modelli 3D',start_dir(),'Modelli 3D (*.stl *.STL *.obj *.OBJ *.3mf *.3MF);;Tutti i file (*)')
         if paths:remember_dir(paths[0]);self.import_paths(paths)
@@ -383,12 +414,15 @@ class PrepareWorkspace(QWidget):
         try:settings=self.settings()
         except Exception as exc:self.error(exc);return
         objs=tuple(self.objects);self.work('saved',lambda:(save_project(path,objs,settings),path)[1],'Salvataggio progetto…')
-    def start_slice(self):
+    def check_support(self):
+        if self.result:self.set_view('support_paths');return
+        self.start_slice(support_only=True)
+    def start_slice(self,support_only=False):
         if self.working or self.printing or not self.objects:return
         try:settings=self.settings();validate_scene(self.objects,settings)
         except Exception as exc:self.error(exc);return
         if not find_engine():self.error('Motore di slicing non installato. Completa l’installazione.');return
-        self.invalidate();objs=tuple(self.objects);self.work('slice',lambda:slice_scene(objs,settings,self.cancel),'Generazione percorsi…')
+        self.invalidate();self._support_only=bool(support_only);objs=tuple(self.objects);self.work('slice',lambda:slice_scene(objs,settings,self.cancel),'Generazione percorsi…')
     def work(self,kind,fn,status):
         self.working=True;self.work_kind=kind;self.cancel=threading.Event();self.set_status(status);self.refresh()
         def run():
@@ -417,7 +451,7 @@ class PrepareWorkspace(QWidget):
                 self.result=data;self.viewport.set_preview(data.preview)
                 self.slider.setRange(1,max(1,len(data.preview.layers)));self.slider.setValue(self.slider.maximum());self.layer_changed(self.slider.value())
                 for key in self.stats:self.stats[key].setText(str(getattr(data,key)))
-                self.job_ready.emit(data.job);self.set_view('paths');self.set_status('G-code pronto.'+(' Anteprima parziale.' if data.preview.truncated else ''));self.refresh()
+                self.job_ready.emit(data.job);self.set_view('support_paths' if self._support_only else 'paths');self.set_status('G-code pronto.'+(' Anteprima parziale.' if data.preview.truncated else ''));self.refresh()
             else:
                 if kind=='slice':data.close();data='Slicing annullato.'
                 if 'annullato' in str(data).lower():self.set_status(str(data))
@@ -428,7 +462,7 @@ class PrepareWorkspace(QWidget):
             n=max(1,min(n,len(self.result.preview.layers)));self.viewport.layer=n-1
             self.layer_name.setText(f'Strato {n} / {len(self.result.preview.layers)}  ·  Z {self.result.preview.layers[n-1].z:.2f} mm');self.viewport.update()
     def preview_options(self,*_):
-        self.viewport.cumulative=self.cumulative.isChecked();self.viewport.show_travel=self.travels.isChecked();self.viewport.hidden_roles={key for key,w in self.role_checks.items() if not w.isChecked()};self.viewport.update()
+        self.viewport.show_support_model=self.show_support_model.isChecked();self.viewport.cumulative=self.cumulative.isChecked();self.viewport.show_travel=self.travels.isChecked();self.viewport.hidden_roles={key for key,w in self.role_checks.items() if not w.isChecked()};self.viewport.update()
     def export_dialog(self):
         if not self.result:return
         path,_=QFileDialog.getSaveFileName(self,'Esporta G-code',str(Path(start_dir())/self.result.job.path.name),'G-code (*.gcode *.gco)')

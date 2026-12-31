@@ -14,6 +14,18 @@ def overhang_asset():
         j=(i+1)%6;faces.extend([(i,i+6,j+6),(i,j+6,j)])
     return make_asset('Mensola.stl',np.asarray(vertices)[np.asarray(faces)])
 
+def duct_asset():
+    # 24 x 24 x 16 mm duct, X 4..20, Z 4..12 open through Y.
+    cells={(x,y,z) for x in range(6) for y in range(6) for z in range(4) if x in (0,5) or z in (0,3)}
+    triangles=[]
+    faces=[((1,0,0),[(1,0,0),(1,1,0),(1,1,1),(1,0,1)]),((-1,0,0),[(0,0,0),(0,0,1),(0,1,1),(0,1,0)]),((0,1,0),[(0,1,0),(0,1,1),(1,1,1),(1,1,0)]),((0,-1,0),[(0,0,0),(1,0,0),(1,0,1),(0,0,1)]),((0,0,1),[(0,0,1),(1,0,1),(1,1,1),(0,1,1)]),((0,0,-1),[(0,0,0),(0,1,0),(1,1,0),(1,0,0)])]
+    for cell in sorted(cells):
+        for d,vertices in faces:
+            if tuple(a+b for a,b in zip(cell,d)) in cells:continue
+            v=(np.asarray(vertices)+np.asarray(cell))*4
+            triangles.extend([v[[0,1,2]],v[[0,2,3]]])
+    return make_asset('duct.stl',np.asarray(triangles))
+
 class RasterTests(unittest.TestCase):
     def test_depth_and_picking_are_order_independent(self):
         tri=np.array([[[4,4,1],[50,4,1],[4,50,1]],[[4,4,5],[50,4,5],[4,50,5]]],np.float32)
@@ -41,3 +53,17 @@ class RasterTests(unittest.TestCase):
     def test_buildplate_only_does_not_place_support_inside_solid(self):
         obj=Placed(overhang_asset());a=support_columns([obj],45,2.5,.2,False)
         self.assertTrue(np.all(a[:,3]>a[:,2]))
+
+    def test_blocked_faces_are_not_support_targets(self):
+        obj=Placed(overhang_asset());t=obj.world();n=np.cross(t[:,1]-t[:,0],t[:,2]-t[:,0])
+        marked=frozenset(map(int,np.flatnonzero((n[:,2]<0)&(t[:,:,2].mean(axis=1)>1))))
+        self.assertTrue(marked);self.assertGreater(len(support_columns([obj],40,3.5,.25,True)),0)
+        self.assertEqual(len(support_columns([obj.move(blocked=marked)],40,3.5,.25,True)),0)
+
+    def test_occluded_faces_vs_open_overhang(self):
+        from blasfemia.raster import occluded_support_faces
+        a=Placed(duct_asset());t=a.world();n=np.cross(t[:,1]-t[:,0],t[:,2]-t[:,0])
+        roof=set(map(int,np.flatnonzero((n[:,2]<0)&(np.abs(t[:,:,2].mean(axis=1)-12)<.001))))
+        self.assertTrue(roof)
+        self.assertEqual(occluded_support_faces(a),roof)
+        self.assertFalse(occluded_support_faces(Placed(overhang_asset())))
