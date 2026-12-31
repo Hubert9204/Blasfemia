@@ -17,13 +17,13 @@ from .three_mf import read_3mf
 from .profiles import BUILTINS,load_profiles,save_profile
 from .toolpaths import COLORS
 
-BASIC={'layer','first_layer','walls','top_layers','bottom_layers','infill','infill_pattern','speed','travel','retraction','retract_speed','temperature','first_temperature','fan','flow','support','support_style','support_buildplate_only','support_threshold','support_gap','support_spacing','support_xy_gap','support_skip_bridges','support_protect_cavities','brim','skirts'}
+BASIC={'layer','first_layer','walls','top_layers','bottom_layers','infill','infill_pattern','speed','travel','retraction','retract_speed','temperature','first_temperature','fan','flow','support','support_style','support_buildplate_only','support_threshold','support_gap','support_spacing','support_xy_gap','support_skip_bridges','support_protect_cavities','support_tree_distance','support_tree_density','brim','skirts'}
 ENUM_LABELS={'gyroid':'Giroide','rectilinear':'Rettilineo','grid':'Griglia','honeycomb':'Nido d’ape','cubic':'Cubico','triangles':'Triangoli','concentric':'Concentrico','lightning':'Fulmine','adaptivecubic':'Cubico adattivo','arachne':'Arachne','classic':'Classico','aligned':'Allineata','nearest':'Più vicina','rear':'Posteriore','random':'Casuale','monotonic':'Monotona','monotoniclines':'Linee monotone','hilbertcurve':'Curva di Hilbert','snug':'Aderenti','organic':'Organici','outer_only':'Solo esterno','inner_only':'Solo interno','outer_and_inner':'Interno ed esterno'}
 GROUP_DIVISIONS={
     'Qualità':{'layer':'Risoluzione','walls':'Struttura','infill':'Riempimento','wall_generator':'Pareti e finitura','top_pattern':'Superfici','xy_comp':'Compensazioni'},
     'Velocità':{'speed':'Velocità','retraction':'Retrazione','bridge_speed':'Ponti e spostamenti'},
     'Materiale':{'temperature':'Temperature','fan':'Raffreddamento e flusso','density':'Consumo materiale','bridge_flow':'Limiti materiale'},
-    'Supporti':{'support':'Supporti automatici','support_gap':'Rimozione e distanze','brim':'Adesione al piano','support_interface_layers':'Interfaccia supporti','brim_type':'Finitura brim'},
+    'Supporti':{'support':'Supporti automatici','support_gap':'Rimozione e distanze','support_tree_distance':'Ramificazioni organiche','brim':'Adesione al piano','support_interface_layers':'Interfaccia supporti','brim_type':'Finitura brim'},
 }
 
 def normalized(s):return ''.join(c for c in unicodedata.normalize('NFKD',s.lower()) if not unicodedata.combining(c))
@@ -142,7 +142,10 @@ class PrepareWorkspace(QWidget):
     external_job=Signal(str)
     def __init__(self,parent=None):
         super().__init__(parent);self.objects=[];self.selected=-1;self.result=None;self.working=False;self.printing=False;self.closed=False;self.cancel=threading.Event();self.events=queue.Queue();self.worker=None;self.work_kind=None;self._mute=False;self.project_path=None
-        self.buttons={};self.transforms={};self.history=[];self.future=[];self.gesture_snapshot=None;self.build()
+        self.buttons={};self.transforms={};self.history=[];self.future=[];self.gesture_snapshot=None
+        self.auto_generation=0;self.auto_cancel=threading.Event();self.auto_worker=None;self.auto_running_generation=None;self.auto_show=None;self.auto_state=''
+        self.build()
+        self.auto_timer=QTimer(self);self.auto_timer.setSingleShot(True);self.auto_timer.timeout.connect(self.start_auto_preview)
         self.timer=QTimer(self);self.timer.timeout.connect(self.drain);self.timer.start(50)
         self.refresh()
     def action(self,text,key,fn,role=None,tip=None):
@@ -176,7 +179,7 @@ class PrepareWorkspace(QWidget):
         l.addLayout(mir);l.addWidget(self.action('Ripristina trasformazioni','reset',self.reset,'compact'));l.addStretch(1)
         # Central viewport, large and uncluttered
         center=QWidget();cl=QVBoxLayout(center);cl.setContentsMargins(0,0,0,0);cl.setSpacing(8);split.addWidget(center)
-        tools,_t=panel('toolbar',(9,7,9,7),0);tools.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Maximum);tl=row(5);_t.addLayout(tl)
+        tools,_t=panel('toolbar',(9,7,9,7),0);tools.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed);tl=row(5);_t.addLayout(tl)
         self.model_btn=self.action('Modello','model',lambda:self.set_view('model'),'compact');self.model_btn.setCheckable(True);tl.addWidget(self.model_btn)
         self.preview_btn=self.action('Percorsi','preview',lambda:self.set_view('paths'),'compact');self.preview_btn.setCheckable(True);tl.addWidget(self.preview_btn)
         self.actual_support_btn=self.action('Supporti reali','actual_support',lambda:self.set_view('support_paths'),'compact');self.actual_support_btn.setCheckable(True);tl.addWidget(self.actual_support_btn)
@@ -190,8 +193,8 @@ class PrepareWorkspace(QWidget):
             w=self.action(name,key,lambda checked=False,k=key:self.set_tool(k),'compact',tip);w.setCheckable(True);self.tool_buttons[key]=w;modes.addWidget(w)
         modes.addStretch(1);modes.addWidget(self.action('↶','undo',self.undo,'compact','Annulla modifica al piatto'));modes.addWidget(self.action('↷','redo',self.redo,'compact','Ripristina modifica al piatto'));ml.addLayout(modes)
         ar=row(6);ar.addWidget(label('Vista','small'));self.analysis=QComboBox()
-        for name,key in (('Modello solido','solid'),('Sbalzi critici','overhang'),('Supporti stimati','support')):self.analysis.addItem(name,key)
-        self.analysis.setToolTip('Mostra gli sbalzi o una stima geometrica dei supporti prima dello slicing');self.analysis.currentIndexChanged.connect(self.analysis_changed);ar.addWidget(self.analysis,1)
+        for name,key in (('Modello solido','solid'),('Sbalzi critici','overhang'),('Supporti effettivi','support')):self.analysis.addItem(name,key)
+        self.analysis.setToolTip('Mostra gli sbalzi o i supporti calcolati automaticamente dal vero motore dopo ogni modifica');self.analysis.currentIndexChanged.connect(self.analysis_changed);ar.addWidget(self.analysis,1)
         self.analysis_info=label('','small',True);ml.addLayout(ar);ml.addWidget(self.analysis_info);self.analysis_info.hide()
         self.paint_controls=QWidget();pr=row(7);self.paint_controls.setLayout(pr)
         pr.addWidget(label('Pennello','small'));self.brush=QComboBox()
@@ -199,7 +202,7 @@ class PrepareWorkspace(QWidget):
         self.brush.setCurrentIndex(1);self.brush.currentIndexChanged.connect(self.paint_options);pr.addWidget(self.brush)
         self.paint_erase=QCheckBox('Gomma');self.paint_erase.toggled.connect(self.paint_options);pr.addWidget(self.paint_erase);pr.addStretch()
         pr.addWidget(self.action('Azzera zone','clear_blocks',self.clear_blocks,'compact','Cancella le esclusioni dell’oggetto selezionato'));ml.addWidget(self.paint_controls);self.paint_controls.hide();_t.addWidget(self.manipulation);cl.addWidget(tools)
-        self.viewport=Viewport();self.viewport.selection.connect(self.select_from_view);self.viewport.moved.connect(self.move_from_view);self.viewport.transformed.connect(self.transform_from_view);self.viewport.gesture_started.connect(self.begin_gesture);self.viewport.gesture_finished.connect(self.end_gesture);self.viewport.face.connect(self.face_from_view);self.viewport.imported.connect(self.drop_files);self.viewport.support_status.connect(self.analysis_status);self.viewport.support_painted.connect(self.paint_support);cl.addWidget(self.viewport,1);self.set_tool('move')
+        self.viewport=Viewport();self.viewport.selection.connect(self.select_from_view);self.viewport.moved.connect(self.move_from_view);self.viewport.transformed.connect(self.transform_from_view);self.viewport.gesture_started.connect(self.begin_gesture);self.viewport.gesture_finished.connect(self.end_gesture);self.viewport.face.connect(self.face_from_view);self.viewport.imported.connect(self.drop_files);self.viewport.support_painted.connect(self.paint_support);cl.addWidget(self.viewport,1);self.set_tool('move')
         self.layer_card,lc=panel('toolbar',(12,9,12,9),6);r=row();self.layer_name=label('Strato —','heading');r.addWidget(self.layer_name);r.addStretch()
         self.cumulative=QCheckBox('Strati precedenti');self.cumulative.setChecked(True);self.cumulative.toggled.connect(self.preview_options);r.addWidget(self.cumulative)
         self.show_support_model=QCheckBox('Mostra modello');self.show_support_model.setChecked(True);self.show_support_model.toggled.connect(self.preview_options);r.addWidget(self.show_support_model);self.show_support_model.hide()
@@ -214,7 +217,8 @@ class PrepareWorkspace(QWidget):
         right,rl=panel('inspector',(13,12,13,12),9);right.setMinimumWidth(320);right.setMaximumWidth(430);split.addWidget(right)
         self.settings_panel=SettingsPanel();self.settings_panel.modified.connect(self.settings_changed);rl.addWidget(self.settings_panel,1)
         rl.addWidget(divider());self.slice_btn=self.action('Esegui slicing','slice',self.start_slice,'primary','Ctrl+R');self.slice_btn.setMinimumHeight(37);rl.addWidget(self.slice_btn)
-        rl.addWidget(self.action('Verifica supporti','check_support',self.check_support,'compact','Esegue lo slicing reale e isola i supporti, senza avviare la stampa'))
+        rl.addWidget(self.action('Verifica supporti','check_support',self.check_support,'compact','Isola i supporti del G-code effettivo, senza avviare la stampa'))
+        rl.addWidget(self.action('Confronta orientamenti','orientations',self.compare_orientations,'compact','Confronta fino a tre orientamenti con slicing reale e quantità di supporto'))
         self.progress=QProgressBar();self.progress.setRange(0,0);self.progress.setTextVisible(False);self.progress.hide();rl.addWidget(self.progress)
         self.cancel_btn=self.action('Annulla operazione','cancel',self.cancel_work,'compact');self.cancel_btn.hide();rl.addWidget(self.cancel_btn)
         split.setSizes([225,690,340]);split.setStretchFactor(0,0);split.setStretchFactor(1,1);split.setStretchFactor(2,0)
@@ -233,17 +237,24 @@ class PrepareWorkspace(QWidget):
     def refresh(self):
         editing=not self.working and not self.printing and not self.closed
         selected=self.selected in range(len(self.objects));has=bool(self.objects);result=self.result is not None
-        states={'import':editing,'open':editing,'save':editing and has,'arrange':editing and has,'duplicate':editing and selected,'fit':editing and selected,'delete':editing and selected,'reset':editing and selected,'center':editing and selected,'rotate90':editing and selected,'undo':editing and bool(self.history),'redo':editing and bool(self.future),'move':editing,'rotate':editing,'scale':editing,'orbit':True,'block':editing and has,'clear_blocks':editing and selected and bool(self.objects[self.selected].blocked),'check_support':editing and has and self.settings_panel.widgets['support'].isChecked(),'actual_support':result,'slice':editing and has,'cancel':self.working and self.work_kind=='slice','export':editing and result,'print':editing and result,'model':True,'preview':result,'iso':True,'top':True,'zoom':True}
+        states={'import':editing,'open':editing,'save':editing and has,'arrange':editing and has,'duplicate':editing and selected,'fit':editing and selected,'delete':editing and selected,'reset':editing and selected,'center':editing and selected,'rotate90':editing and selected,'undo':editing and bool(self.history),'redo':editing and bool(self.future),'move':editing,'rotate':editing,'scale':editing,'orbit':True,'block':editing and has,'clear_blocks':editing and selected and bool(self.objects[self.selected].blocked),'check_support':editing and has and self.settings_panel.widgets['support'].isChecked(),'actual_support':result,'orientations':editing and len(self.objects)==1 and self.settings_panel.widgets['support'].isChecked(),'slice':editing and has,'cancel':(self.working and self.work_kind in ('slice','orientations')) or (not self.working and self.auto_state in ('pending','running')),'export':editing and result,'print':editing and result,'model':True,'preview':result,'iso':True,'top':True,'zoom':True}
         for key,b in self.buttons.items():b.setEnabled(states[key])
         self.settings_panel.setEnabled(editing);self.list.setEnabled(editing)
         self.viewport.editable=editing and self.viewport.mode=='model'
         self.analysis.setEnabled(editing and has and self.viewport.tool!='block')
         for w in self.transforms.values():w.setEnabled(editing and selected)
-        self.progress.setVisible(self.working);self.cancel_btn.setVisible(self.working and self.work_kind=='slice')
+        auto_busy=not self.working and self.auto_state in ('pending','running')
+        self.progress.setVisible(self.working or auto_busy);self.cancel_btn.setVisible((self.working and self.work_kind in ('slice','orientations')) or auto_busy)
+        self.cancel_btn.setText('Annulla anteprima' if auto_busy else 'Annulla operazione')
+        self.update_analysis_info()
         self.empty.setVisible(not has);self.count.setText(str(len(self.objects)))
         self.changed.emit()
     def set_printing(self,busy):
-        if self.printing!=busy:self.printing=busy;self.refresh()
+        if self.printing!=busy:
+            self.printing=busy
+            if busy:self.stop_auto_preview()
+            else:self.schedule_auto_preview()
+            self.refresh()
     def settings(self):return self.settings_panel.settings()
     def settings_changed(self):
         if not self.working and not self.printing:
@@ -253,24 +264,24 @@ class PrepareWorkspace(QWidget):
             if settings.support and not was and self.analysis.currentData()=='solid':self.analysis.setCurrentIndex(self.analysis.findData('support'))
             self.invalidate('Impostazioni modificate. Esegui lo slicing.')
     def invalidate(self,status=None):
+        self.stop_auto_preview()
         if self.result:
             r=self.result;self.result=None;self.invalidated.emit(r.job);r.close()
         self.viewport.set_preview(None)
         for w in self.stats.values():w.setText('—')
         self.set_view('model')
         if status:self.set_status(status)
-        self.refresh()
+        self.schedule_auto_preview();self.refresh()
     def set_view(self,mode):
         if mode in ('paths','support_paths') and not self.result:return
         old=self.viewport.mode;self.viewport.mode=mode;self.model_btn.setChecked(mode=='model');self.preview_btn.setChecked(mode=='paths');self.actual_support_btn.setChecked(mode=='support_paths')
         self.layer_card.setVisible(mode in ('paths','support_paths'));self.manipulation.setVisible(mode=='model');self.show_support_model.setVisible(mode=='support_paths');self.travels.setVisible(mode=='paths');
         for control in self.role_checks.values():control.setVisible(mode=='paths')
         self.viewport.editable=mode=='model' and not self.working and not self.printing
-        if mode in ('paths','support_paths') and old=='model':self.viewport.camera(False)
         self.update_hint()
         if mode=='support_paths' and self.result:
             count=sum(len(l.roles.get('Supporti',()))//4 for l in self.result.preview.layers)
-            self.hint.setText(f'{count} segmenti di supporto'+(' (anteprima parziale)' if self.result.preview.truncated else '')+' · Nascondi il modello per verificare le zone interne')
+            self.hint.setText(f'Supporti: {self.support_summary(self.result)}'+(' · anteprima parziale' if self.result.preview.truncated else '')+' · Nascondi il modello per controllare le cavità')
         self.viewport.update()
     def sync(self,index=None):
         self._mute=True
@@ -303,11 +314,11 @@ class PrepareWorkspace(QWidget):
         if self.gesture_snapshot is not None:return
         self.history.append((tuple(self.objects),self.selected));self.history=self.history[-30:];self.future.clear()
     def begin_gesture(self):
-        self.gesture_snapshot=(tuple(self.objects),self.selected)
+        self.gesture_snapshot=(tuple(self.objects),self.selected);self.stop_auto_preview()
     def end_gesture(self):
         if self.gesture_snapshot is not None and tuple(self.objects)!=self.gesture_snapshot[0]:
             self.history.append(self.gesture_snapshot);self.history=self.history[-30:];self.future.clear()
-        self.gesture_snapshot=None;self.sync(self.selected);self.refresh()
+        self.gesture_snapshot=None;self.sync(self.selected);self.schedule_auto_preview();self.refresh()
     def undo(self):
         if not self.history:return
         self.future.append((tuple(self.objects),self.selected));objs,index=self.history.pop();self.objects=list(objs);self.sync(index);self.invalidate('Modifica annullata.')
@@ -315,8 +326,9 @@ class PrepareWorkspace(QWidget):
         if not self.future:return
         self.history.append((tuple(self.objects),self.selected));objs,index=self.future.pop();self.objects=list(objs);self.sync(index);self.invalidate('Modifica ripristinata.')
     def set_tool(self,key):
-        self.viewport.set_tool(key);self.paint_controls.setVisible(key=='block')
+        previous=self.viewport.tool;self.viewport.set_tool(key);self.paint_controls.setVisible(key=='block')
         if key=='block':self.analysis.setCurrentIndex(self.analysis.findData('overhang'))
+        elif previous=='block' and self.settings_panel.widgets['support'].isChecked():self.analysis.setCurrentIndex(self.analysis.findData('support'))
         self.analysis.setEnabled(key!='block' and bool(self.objects) and not self.working and not self.printing)
         for k,b in self.tool_buttons.items():b.setChecked(k==key)
         self.update_hint()
@@ -338,9 +350,64 @@ class PrepareWorkspace(QWidget):
         if self.selected in range(len(self.objects)):
             self.paint_support(self.selected,tuple(self.objects[self.selected].blocked),True)
     def analysis_changed(self,*_):
-        if hasattr(self,'viewport'):self.viewport.set_analysis(self.analysis.currentData())
-    def analysis_status(self,message):
-        self.analysis_info.setText(message);self.analysis_info.setVisible(bool(message))
+        if not hasattr(self,'viewport'):return
+        mode=self.analysis.currentData();self.viewport.set_analysis(mode)
+        if mode=='support':self.schedule_auto_preview()
+        elif self.auto_show is None:self.stop_auto_preview()
+        self.refresh()
+    def support_summary(self,result):
+        mm=result.preview.support_filament_mm
+        return f'{mm/1000:.2f} m · {mm*math.pi*(1.75/2)**2*self.settings().density/1000:.2f} g'
+    def update_analysis_info(self):
+        if not hasattr(self,'analysis_info') or not hasattr(self,'viewport'):return
+        mode=self.analysis.currentData();message=''
+        if mode=='overhang' and self.objects:message=f'Sbalzi evidenziati in rosso · soglia {self.viewport.support_angle}°'
+        elif mode=='support' and self.objects:
+            if not self.settings_panel.widgets['support'].isChecked():message='Supporti disattivati nelle impostazioni.'
+            elif self.result:message='Supporti effettivi · '+self.support_summary(self.result)+(' · anteprima parziale' if self.result.preview.truncated else '')
+            elif self.auto_state in ('pending','running'):message='Calcolo supporti effettivi in corso…'
+            elif self.auto_state:message=self.auto_state
+            else:message='Anteprima non calcolata. Premi Verifica supporti.'
+        self.analysis_info.setToolTip(message)
+        message=' '.join(message.split())
+        self.analysis_info.setText(message[:147]+'…' if len(message)>148 else message);self.analysis_info.setVisible(bool(message))
+    def stop_auto_preview(self):
+        self.auto_generation+=1;self.auto_cancel.set();self.auto_running_generation=None;self.auto_show=None;self.auto_state=''
+        if hasattr(self,'auto_timer'):self.auto_timer.stop()
+    def schedule_auto_preview(self):
+        if not hasattr(self,'auto_timer') or self.closed or self.working or self.printing or self.result or self.gesture_snapshot is not None:return
+        if not self.objects or self.analysis.currentData()!='support' or not self.settings_panel.widgets['support'].isChecked():return
+        if self.auto_running_generation==self.auto_generation:return
+        self.auto_state='pending';self.auto_timer.start(950);self.update_analysis_info()
+    def start_auto_preview(self):
+        if self.closed or self.working or self.printing or self.result or self.gesture_snapshot is not None or not self.objects or self.analysis.currentData()!='support':return
+        if self.auto_worker is not None and self.auto_worker.is_alive():
+            self.auto_timer.start(180);return
+        try:
+            settings=self.settings()
+            if not settings.support:return
+            validate_scene(self.objects,settings)
+            if not find_engine():raise ValueError('Motore CLI non disponibile.')
+        except Exception as exc:
+            self.auto_state=str(exc);self.refresh();return
+        generation=self.auto_generation;objects=tuple(self.objects);cancel=threading.Event();self.auto_cancel=cancel
+        self.auto_running_generation=generation;self.auto_state='running';self.refresh()
+        def run():
+            result=None;error=None
+            try:result=slice_scene(objects,settings,cancel)
+            except Exception as exc:error=str(exc)
+            if cancel.is_set() or self.closed:
+                if result:result.close()
+                return
+            self.events.put(('auto_slice',(generation,objects,settings,result,error)))
+        self.auto_worker=threading.Thread(target=run,daemon=True);self.auto_worker.start()
+    def accept_slice(self,data,view=None,announce=False):
+        self.result=data;self.viewport.set_preview(data.preview)
+        self.slider.setRange(1,max(1,len(data.preview.layers)));self.slider.setValue(self.slider.maximum());self.layer_changed(self.slider.value())
+        for key in self.stats:self.stats[key].setText(str(getattr(data,key)))
+        if announce:self.job_ready.emit(data.job)
+        if view:self.set_view(view)
+        self.set_status(('G-code pronto.' if announce else 'Supporti effettivi pronti · G-code aggiornato.')+(' Anteprima parziale.' if data.preview.truncated else ''));self.refresh()
     def transform_changed(self,*_):
         if self._mute or self.printing or self.working or self.selected not in range(len(self.objects)):return
         values={k:w.isChecked() if isinstance(w,QCheckBox) else w.value() for k,w in self.transforms.items()}
@@ -350,8 +417,7 @@ class PrepareWorkspace(QWidget):
     def transform_from_view(self,i,values):
         if self.working or self.printing or i not in range(len(self.objects)):return
         self.record();self.objects[i]=self.objects[i].move(**values);self.selected=i;self.sync_transform();self.viewport.set_objects(self.objects,i)
-        if self.result:self.invalidate('Trasformazione modificata.')
-        else:self.set_status('Trasformazione modificata.')
+        self.invalidate('Trasformazione modificata.')
     def move_from_view(self,i,x,y):
         self.transform_from_view(i,{'x':max(-300,min(450,x)),'y':max(-300,min(450,y))})
     def face_from_view(self,i,j):
@@ -414,47 +480,104 @@ class PrepareWorkspace(QWidget):
         try:settings=self.settings()
         except Exception as exc:self.error(exc);return
         objs=tuple(self.objects);self.work('saved',lambda:(save_project(path,objs,settings),path)[1],'Salvataggio progetto…')
+    def compare_orientations(self):
+        if self.working or self.printing or len(self.objects)!=1:return
+        try:settings=self.settings();validate_scene(self.objects,settings)
+        except Exception as exc:self.error(exc);return
+        from .orientation import compare_orientations
+        obj=self.objects[0]
+        self.work('orientations',lambda:compare_orientations(obj,settings,self.cancel),'Confronto supporti e appoggio · fino a tre slicing…')
+    def show_orientation_trials(self,trials,errors):
+        try:
+            ranked=sorted(trials,key=lambda t:(t.result.preview.support_filament_mm,-t.contact))
+            metric=lambda trial:f'{trial.label} · {self.support_summary(trial.result)} supporti · appoggio {trial.contact:.0f} mm² · {trial.result.estimate}'
+            labels=[metric(t)+(' · meno supporti' if i==0 else '') for i,t in enumerate(ranked)]
+            title='Confronto orientamenti'
+            message='Slicing reale: scegli un orientamento per esaminarne i supporti.\nIl primo usa meno filamento di supporto tra quelli provati.\nVerifica appoggio, resistenza e cavità prima di stampare.'
+            if errors:message+=f' ({len(errors)} prove non riuscite.)'
+            choice,ok=QInputDialog.getItem(self,title,message,labels,0,False)
+            if not ok:
+                self.set_status('Orientamento invariato.');self.schedule_auto_preview();return
+            trial=ranked[labels.index(choice)]
+            if trial.placed is not self.objects[0]:
+                self.record();self.objects=[trial.placed];self.sync(0)
+            self.invalidate('Orientamento selezionato.');self.stop_auto_preview()
+            self.accept_slice(trial.result,'support_paths',announce=True);self.viewport.fit()
+            trials=[t for t in trials if t is not trial]
+        finally:
+            for t in trials:t.close()
     def check_support(self):
-        if self.result:self.set_view('support_paths');return
         self.start_slice(support_only=True)
     def start_slice(self,support_only=False):
         if self.working or self.printing or not self.objects:return
+        view='support_paths' if support_only else 'paths'
+        if self.result:
+            self.job_ready.emit(self.result.job);self.set_view(view);self.set_status('G-code pronto.');return
+        if self.auto_running_generation==self.auto_generation and self.auto_state=='running':
+            self.auto_show=view;self.set_status('Attendi il calcolo già in corso…');return
         try:settings=self.settings();validate_scene(self.objects,settings)
         except Exception as exc:self.error(exc);return
         if not find_engine():self.error('Motore di slicing non installato. Completa l’installazione.');return
         self.invalidate();self._support_only=bool(support_only);objs=tuple(self.objects);self.work('slice',lambda:slice_scene(objs,settings,self.cancel),'Generazione percorsi…')
     def work(self,kind,fn,status):
+        self.stop_auto_preview();prior=self.auto_worker
         self.working=True;self.work_kind=kind;self.cancel=threading.Event();self.set_status(status);self.refresh()
         def run():
             try:
+                if prior is not None and prior.is_alive():prior.join()
                 value=fn()
-                if kind=='slice' and (self.cancel.is_set() or self.closed):value.close();raise ValueError('Slicing annullato.')
+                if (self.cancel.is_set() or self.closed) and kind in ('slice','orientations'):
+                    if kind=='slice':value.close()
+                    else:
+                        for trial in value[0]:trial.close()
+                    raise ValueError('Operazione annullata.')
                 self.events.put((kind,value))
             except Exception as exc:self.events.put(('error',str(exc)))
         self.worker=threading.Thread(target=run,daemon=True);self.worker.start()
     def cancel_work(self):
+        if not self.working:
+            self.stop_auto_preview();self.analysis.setCurrentIndex(self.analysis.findData('overhang'));self.refresh();return
         self.cancel.set();self.cancel_btn.setEnabled(False);self.set_status('Annullamento…')
     def drain(self):
         while True:
             try:kind,data=self.events.get_nowait()
             except queue.Empty:break
+            if kind=='auto_slice':
+                generation,objects,settings,result,error=data
+                valid=not self.closed and not self.working and not self.printing and generation==self.auto_generation and tuple(self.objects)==objects
+                if valid:
+                    try:valid=self.settings()==settings
+                    except ValueError:valid=False
+                if not valid:
+                    if result:result.close()
+                    continue
+                view=self.auto_show;self.auto_running_generation=None;self.auto_show=None;self.auto_state=error or ''
+                if result:self.accept_slice(result,view,announce=bool(view))
+                else:self.set_status('Anteprima supporti non riuscita.');self.refresh()
+                continue
             self.working=False;self.work_kind=None
             if self.closed:
                 if kind=='slice':data.close()
+                elif kind=='orientations':
+                    for trial in data[0]:trial.close()
                 continue
             if kind=='import':
                 self.record();self.objects,arranged=data;self.sync(len(self.objects)-1);self.invalidate('Modelli importati.' if arranged else 'Disponi manualmente gli oggetti: spazio insufficiente.')
             elif kind=='project':
-                (self.objects,settings),self.project_path=data;self.history.clear();self.future.clear();self.settings_panel.apply(settings);self.sync(0);self.invalidate('Progetto caricato.')
-            elif kind=='saved':self.project_path=data;self.set_status('Progetto salvato: '+Path(data).name)
+                (self.objects,settings),self.project_path=data;self.history.clear();self.future.clear();self.settings_panel.apply(settings);self.sync(0)
+                if settings.support and self.viewport.tool!='block':self.analysis.setCurrentIndex(self.analysis.findData('support'))
+                self.invalidate('Progetto caricato.')
+            elif kind=='saved':self.project_path=data;self.set_status('Progetto salvato: '+Path(data).name);self.schedule_auto_preview()
+            elif kind=='orientations' and not self.cancel.is_set():
+                self.show_orientation_trials(*data)
             elif kind=='slice' and not self.cancel.is_set():
-                self.result=data;self.viewport.set_preview(data.preview)
-                self.slider.setRange(1,max(1,len(data.preview.layers)));self.slider.setValue(self.slider.maximum());self.layer_changed(self.slider.value())
-                for key in self.stats:self.stats[key].setText(str(getattr(data,key)))
-                self.job_ready.emit(data.job);self.set_view('support_paths' if self._support_only else 'paths');self.set_status('G-code pronto.'+(' Anteprima parziale.' if data.preview.truncated else ''));self.refresh()
+                self.accept_slice(data,'support_paths' if self._support_only else 'paths',announce=True)
             else:
                 if kind=='slice':data.close();data='Slicing annullato.'
-                if 'annullato' in str(data).lower():self.set_status(str(data))
+                elif kind=='orientations':
+                    for trial in data[0]:trial.close()
+                    data='Confronto annullato.'
+                if 'annullat' in str(data).lower():self.set_status(str(data))
                 else:self.error(data)
             self.refresh()
     def layer_changed(self,n):
@@ -476,6 +599,6 @@ class PrepareWorkspace(QWidget):
     def print_job(self):
         if self.result and not self.printing:self.request_print.emit(self.result.job)
     def shutdown(self):
-        self.closed=True;self.cancel.set()
+        self.closed=True;self.cancel.set();self.stop_auto_preview()
         if self.result:self.result.close();self.result=None
         self.drain()

@@ -20,7 +20,8 @@ GROUPS={
 'Materiale':[
  ('Ugello (°C)','temperature',int),('Primo strato (°C)','first_temperature',int),('Ventola pezzo (%)','fan',int),('Flusso (%)','flow',float),('Densità (g/cm³)','density',float),('Prezzo (€/kg)','price_kg',float),('Flusso ponti (%)','bridge_flow',int),('Tempo minimo strato (s)','min_layer_time',int),('Limite portata (mm³/s)','volumetric_limit',float)],
 'Supporti':[
- ('Genera supporti','support',bool),('Tipo supporti','support_style',('grid','snug','organic')),('Solo dal piano','support_buildplate_only',bool),('Proteggi cavità (stima)','support_protect_cavities',bool),('Salta ponti riconosciuti','support_skip_bridges',bool),('Angolo (0 = auto)','support_threshold',int),('Distanza Z (mm)','support_gap',float),('Distanza XY (mm)','support_xy_gap',float),('Spaziatura (mm)','support_spacing',float),('Brim (mm)','brim',float),('Linee skirt','skirts',int),('Distanza skirt (mm)','skirt_distance',float),
+ ('Genera supporti','support',bool),('Tipo supporti','support_style',('grid','snug','organic')),('Solo dal piano','support_buildplate_only',bool),('Proteggi cavità (stima)','support_protect_cavities',bool),('Salta ponti riconosciuti','support_skip_bridges',bool),('Angolo (0 = auto)','support_threshold',int),('Distanza Z (mm)','support_gap',float),('Distanza XY (mm)','support_xy_gap',float),('Spaziatura griglia (mm)','support_spacing',float),
+ ('Distanza punte','support_tree_distance',float),('Densità punte (%)','support_tree_density',int),('Diametro punte (mm)','support_tree_tip',float),('Diametro rami (mm)','support_tree_diameter',float),('Angolo rami (°)','support_tree_preferred',int),('Brim (mm)','brim',float),('Linee skirt','skirts',int),('Distanza skirt (mm)','skirt_distance',float),
  ('Strati interfaccia','support_interface_layers',int),('Spaziatura interfaccia (mm)','support_interface_spacing',float),
  ('Tipo brim','brim_type',('outer_only','inner_only','outer_and_inner')),('Distanza brim (mm)','brim_gap',float)]
 }

@@ -1,12 +1,11 @@
 """Heretic 3D: native CPU depth buffer, opaque mesh and G-code preview."""
 from __future__ import annotations
 import math
-import threading
 import numpy as np
-from PySide6.QtCore import Qt,QPointF,QRectF,Signal,QTimer
+from PySide6.QtCore import Qt,QPointF,QRectF,Signal
 from PySide6.QtGui import QColor,QPainter,QPen,QBrush,QPolygonF,QLinearGradient,QPainterPath,QFont,QImage
 from PySide6.QtWidgets import QWidget,QMenu
-from .raster import Frame,packed,normals,support_columns,column_mesh
+from .raster import Frame,packed,normals
 from .toolpaths import COLORS
 
 class Viewport(QWidget):
@@ -17,9 +16,7 @@ class Viewport(QWidget):
     gesture_finished=Signal()
     face=Signal(int,int)
     imported=Signal(list)
-    support_ready=Signal(object,object)
     support_painted=Signal(int,object,bool)
-    support_status=Signal(str)
     def __init__(self,parent=None):
         super().__init__(parent)
         self.setMinimumSize(320,270);self.setMouseTracking(True);self.setAcceptDrops(True);self.setFocusPolicy(Qt.StrongFocus)
@@ -27,15 +24,13 @@ class Viewport(QWidget):
         self.yaw=-.73;self.pitch=.68;self.zoom=1.;self.pan=np.zeros(2);self.drag=None;self.drag_kind=None;self.editable=True;self.tool='move';self.drag_axis=None
         self.external_segments=[];self.line_width=.45;self.hidden_roles=set()
         self._geometry=None;self._geometry_key=None;self._path_key=None;self._path_data=None;self._frame=None;self._factor=1;self._offsets=[];self._gizmos={}
-        self.analysis_mode='solid';self.support_angle=40;self.support_spacing=3.5;self.support_gap=.25;self.only_bed=True;self.support_enabled=False
+        self.analysis_mode='solid';self.support_angle=40;self.support_enabled=False
         self.paint_radius=18;self.paint_erase=False;self._paint_object=-1;self._paint_faces=set();self.show_support_model=True;self._cursor=None
-        self._support_key=None;self._support_mesh=None;self._support_pending=False;self._support_running=False;self._support_count=0
-        self.support_timer=QTimer(self);self.support_timer.setSingleShot(True);self.support_timer.timeout.connect(self.calculate_support);self.support_ready.connect(self.receive_support)
     def set_objects(self,objects,selected=-1):
         key=tuple(id(o) for o in objects)
         if key!=self._geometry_key:
-            self._geometry_key=None;self._support_key=None;self._support_mesh=None
-        self.objects=list(objects);self.selected=selected;self.schedule_support();self.update()
+            self._geometry_key=None
+        self.objects=list(objects);self.selected=selected;self.update()
     def set_preview(self,preview):
         self.preview=preview;self.layer=0;self._path_key=None;self._path_data=None;self.update()
     def set_tool(self,tool):
@@ -43,46 +38,10 @@ class Viewport(QWidget):
         if tool!='block' and self.pitch<.18:self.pitch=.18
         self.update()
     def set_analysis(self,mode):
-        self.analysis_mode=mode;self.schedule_support();self.update()
+        self.analysis_mode=mode;self.update()
     def support_options(self,settings):
-        old=(self.support_angle,self.support_spacing,self.support_gap,self.only_bed,self.support_enabled)
-        new=(settings.support_threshold or 45,settings.support_spacing,settings.support_gap,settings.support_buildplate_only,settings.support)
-        if old!=new:
-            self.support_angle,self.support_spacing,self.support_gap,self.only_bed,self.support_enabled=new;self._support_key=None;self._support_mesh=None;self.schedule_support();self.update()
-        self.line_width=settings.extrusion_width
-    def support_key(self):
-        return (tuple(id(o) for o in self.objects),self.support_angle,self.support_spacing,self.support_gap,self.only_bed)
-    def schedule_support(self):
-        if self.analysis_mode=='solid' or not self.objects:
-            self.support_timer.stop();self.support_status.emit('');return
-        if self.analysis_mode=='overhang':
-            self.support_timer.stop();self.support_status.emit(f'Sbalzi evidenziati in rosso · soglia {self.support_angle}°');return
-        if self._support_key==self.support_key():return
-        self.support_status.emit('Calcolo supporti stimati…')
-        if not self.drag:self.support_timer.start(180)
-    def calculate_support(self):
-        if self.analysis_mode!='support' or not self.objects or self.drag:return
-        if self._support_running:self._support_pending=True;return
-        key=self.support_key();objs=tuple(self.objects);angle,spacing,gap,only=key[1:]
-        self._support_running=True
-        def compute():
-            try:
-                cols=support_columns(objs,angle,spacing,gap,only);result=(column_mesh(cols),len(cols))
-            except Exception as exc:result=exc
-            try:self.support_ready.emit(key,result)
-            except RuntimeError:pass
-        threading.Thread(target=compute,daemon=True).start()
-    def receive_support(self,key,result):
-        self._support_running=False
-        if key==self.support_key() and self.analysis_mode=='support':
-            if isinstance(result,Exception):self.support_status.emit('Stima supporti non disponibile: '+str(result))
-            else:
-                self._support_mesh,self._support_count=result;self._support_key=key
-                mode='dal piano' if self.only_bed else 'ovunque'
-                if not self.support_enabled:mode+=' (ipotetici, disattivati)'
-                self.support_status.emit(f'Zone candidate · {mode} · {self._support_count} celle stimate; i supporti reali possono essere diversi')
-                self.update()
-        if self._support_pending:self._support_pending=False;self.schedule_support()
+        self.support_angle=settings.support_threshold or 45;self.support_enabled=settings.support
+        self.line_width=settings.extrusion_width;self.update()
     def camera(self,top=False):
         self.yaw=0 if top else -.73;self.pitch=math.pi/2 if top else .68;self.zoom=1.;self.pan[:]=0;self.update()
     def orient(self,yaw,pitch):
@@ -174,7 +133,7 @@ class Viewport(QWidget):
         if data is None:return None
         a,n,ids=data;frame=self.frame();palette=np.array([[109,187,190],[126,165,222],[185,160,222],[147,196,156]],np.float32)
         color=palette[ids%len(palette)];color[ids==self.selected]=[242,174,88]
-        if analysis and self.analysis_mode!='solid':
+        if analysis and self.analysis_mode=='overhang':
             overhang=(n[:,2]<-math.cos(math.radians(self.support_angle))+.00001)&(a[:,:,2].mean(axis=1)>.25)
             color[overhang]=[242,84,86]
         if analysis and (self.tool=='block' or self.analysis_mode!='solid'):
@@ -184,8 +143,11 @@ class Viewport(QWidget):
                     marked=marked.difference(self._paint_faces) if self.paint_erase else marked.union(self._paint_faces)
                 if marked:color[np.asarray(tuple(marked),dtype=np.int64)+self._offsets[i]]=[198,120,246]
         frame.triangles(self.project3(a,self._factor),self.shade(n,color),np.arange(len(a),dtype=np.int32))
-        if analysis and self.tool!='block' and self.analysis_mode=='support' and self._support_mesh is not None and len(self._support_mesh):
-            s=self._support_mesh;frame.triangles(self.project3(s,self._factor),self.shade(normals(s),np.tile([104,221,158],(len(s),1))),np.full(len(s),-1,np.int32))
+        if analysis and self.tool!='block' and self.analysis_mode=='support' and self.preview is not None:
+            data=self.path_data(support_only=True,full=True)
+            if data is not None:
+                v,colors,width=data;scale=self.viewport_scale()*self._factor
+                frame.strokes(self.project3(v,self._factor),colors,np.maximum(.7,width*scale*.5),scale)
         return frame
     def draw_models(self,p):
         frame=self.model_frame()
@@ -210,21 +172,23 @@ class Viewport(QWidget):
             self.path(p,[base,end],color,3.8);self.polygon(p,[end,end-u*12+perp*5,end-u*12-perp*5],color)
             p.setPen(QColor(color));p.drawText(QPointF(*(end+u*9)),name);self._gizmos[name]=(base,end)
         p.setBrush(QColor('#f7d8a2'));p.setPen(QPen(QColor('#574627'),1));p.drawEllipse(QPointF(*base),5,5)
-    def path_data(self):
+    def path_data(self,support_only=False,full=False):
         if not self.preview or not self.preview.layers:return None
-        i=max(0,min(self.layer,len(self.preview.layers)-1))
-        key=(id(self.preview),i,self.cumulative,self.show_travel,tuple(sorted(self.hidden_roles)),self.line_width,self.mode)
+        i=len(self.preview.layers)-1 if full else max(0,min(self.layer,len(self.preview.layers)-1))
+        support_only=support_only or self.mode=='support_paths';cumulative=full or self.cumulative
+        key=(id(self.preview),i,cumulative,self.show_travel,tuple(sorted(self.hidden_roles)),self.line_width,support_only)
         if self._path_key==key:return self._path_data
         parts=[];colors=[];widths=[]
-        for layer in (self.preview.layers[:i+1] if self.cumulative else [self.preview.layers[i]]):
+        for layer in (self.preview.layers[:i+1] if cumulative else [self.preview.layers[i]]):
             current=layer is self.preview.layers[i]
             for role,arr in layer.roles.items():
-                if self.mode=='support_paths':
+                if support_only:
                     if role!='Supporti':continue
                 elif role in self.hidden_roles or (role=='Viaggio' and not self.show_travel):continue
                 a=np.frombuffer(arr,dtype=np.float32).reshape(-1,4);n=len(a)
                 if not n:continue
                 v=np.empty((n,2,3),np.float32);v[:,0,:2]=a[:,:2];v[:,1,:2]=a[:,2:];v[:,:,2]=layer.z
+                if role=='Supporti' and len(layer.support_heights)==n:v[:,:,2]=np.frombuffer(layer.support_heights,np.float32)[:,None]
                 c=QColor(COLORS.get(role,'#aab4bf'));rgb=np.array([c.red(),c.green(),c.blue()],np.float32)
                 if not current:rgb*=.89
                 parts.append(v);colors.append(np.full(n,packed(rgb.astype(np.uint8)),np.uint32));widths.append(np.full(n,.11 if role=='Viaggio' else self.line_width,np.float32))
@@ -322,7 +286,7 @@ class Viewport(QWidget):
             if self._paint_faces:self.support_painted.emit(self._paint_object,tuple(self._paint_faces),self.paint_erase)
             self._paint_faces=set();self._paint_object=-1
         if self.drag_kind in ('move','rotate','scale'):self.gesture_finished.emit()
-        self.drag=None;self.drag_kind=None;self.drag_axis=None;self.schedule_support();self.update()
+        self.drag=None;self.drag_kind=None;self.drag_axis=None;self.update()
     def leaveEvent(self,e):
         self._cursor=None;self.update();super().leaveEvent(e)
     def keyPressEvent(self,e):

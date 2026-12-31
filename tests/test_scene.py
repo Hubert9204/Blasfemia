@@ -63,6 +63,41 @@ class SceneTests(unittest.TestCase):
         p=self.root/'paths.gcode';p.write_text('G90\nM82\n;LAYER_CHANGE\n;Z:0.2\n;TYPE:External perimeter\nG1 X20 Y20 E1\nG1 X21\n;LAYER_CHANGE\n;Z:0.4\nM83\n;TYPE:Support material\nG1 Y30 E0.5\n')
         r=read_layers(p);self.assertEqual(len(r.layers),2);self.assertEqual(r.layers[0].z,.2);self.assertIn('Esterna',r.layers[0].roles);self.assertIn('Viaggio',r.layers[0].roles);self.assertIn('Supporti',r.layers[1].roles)
         self.assertTrue(read_layers(p,limit=1).truncated)
+        self.assertAlmostEqual(r.support_filament_mm,.5);self.assertAlmostEqual(read_layers(p,limit=1).support_filament_mm,.5)
+    def test_support_filament_and_actual_height(self):
+        p=self.root/'support.gcode';p.write_text('G90\nM83\n;LAYER_CHANGE\n;Z:0.2\nG1 Z0.15\n;TYPE:Support material\nG1 X1 E0.125\nG1 E-0.1\nG1 E0.1\nG1 Z0.25\n;TYPE:Support material interface\nG1 Y2 E0.3\n;TYPE:External perimeter\nG1 X2 E0.4\n')
+        r=read_layers(p);self.assertAlmostEqual(r.support_filament_mm,.425)
+        np.testing.assert_allclose(r.layers[0].support_heights,[.15,.25])
+        self.assertAlmostEqual(read_layers(p,limit=1).support_filament_mm,.425)
+    @unittest.skipUnless(find_engine(),'Motore non installato')
+    def test_organic_defaults_use_less_support_on_fixture(self):
+        from test_raster import overhang_asset
+        a=Placed(overhang_asset(),scale=50)
+        new=replace(Settings(),support=True,support_skip_bridges=False)
+        old=replace(new,support_tree_distance=1.,support_tree_density=15,support_tree_preferred=25)
+        results=[]
+        for settings in (old,new):
+            r=slice_scene([a],settings);self.addCleanup(r.close)
+            results.append(r.preview.support_filament_mm)
+        self.assertGreater(results[1],0)
+        self.assertLess(results[1],results[0])
+        print(f'Organic comparison (mm support filament): {results[0]:.3f} -> {results[1]:.3f}')
+    @unittest.skipUnless(find_engine(),'Motore non installato')
+    def test_orientation_comparison_real(self):
+        from threading import Event
+        from blasfemia.orientation import compare_orientations
+        from test_raster import overhang_asset
+        a=Placed(overhang_asset(),scale=50);s=replace(Settings(),support=True,support_skip_bridges=False)
+        cancel=Event();trials,errors=compare_orientations(a,s,cancel)
+        for t in trials:self.addCleanup(t.close)
+        self.assertFalse(errors,errors);self.assertIn(len(trials),(2,3))
+        self.assertIs(trials[0].placed,a);self.assertGreater(trials[0].result.preview.support_filament_mm,0)
+        best=min(trials,key=lambda t:t.result.preview.support_filament_mm)
+        self.assertLess(best.result.preview.support_filament_mm,trials[0].result.preview.support_filament_mm)
+        self.assertGreater(best.contact,0);self.assertEqual((a.rx,a.ry,a.rz),(0,0,0))
+        print(f'Orientation support filament (mm): {[(t.label,round(t.result.preview.support_filament_mm,2)) for t in trials]}')
+        cancel.set()
+        with self.assertRaisesRegex(ValueError,'annullato'):compare_orientations(a,s,cancel)
     @unittest.skipUnless(find_engine(),'Motore non installato')
     def test_two_objects_real_engine(self):
         a=Placed(self.asset,x=30,y=40,scale=50)

@@ -125,6 +125,9 @@ def setting_ranges():
         'first_speed':(5,30,'Velocità primo strato'), 'outer_speed':(10,45,'Parete esterna'),
         'infill_speed':(10,60,'Velocità riempimento'), 'z_hop':(0,1,'Sollevamento Z'),
         'support_threshold':(0,80,'Angolo supporti'), 'support_gap':(.1,.4,'Distanza Z supporti'),
+        'support_tree_distance':(1,5,'Distanza punte organiche'), 'support_tree_density':(10,30,'Densità punte organiche'),
+        'support_tree_tip':(.6,1.4,'Diametro punte organiche'), 'support_tree_diameter':(1.6,3.2,'Diametro rami organici'),
+        'support_tree_preferred':(20,40,'Angolo preferito rami'),
         'support_spacing':(1,8,'Spaziatura supporti'), 'support_xy_gap':(.2,1.2,'Distanza XY supporti'), 'skirts':(0,3,'Linee skirt'),
         'skirt_distance':(1,10,'Distanza skirt'), 'price_kg':(0,1000,'Costo kg'),
         'density':(.5,2,'Densità filamento'),
@@ -175,6 +178,11 @@ class Settings:
     support_xy_gap: float = .5
     support_skip_bridges: bool = True
     support_protect_cavities: bool = True
+    support_tree_distance: float = 2.0
+    support_tree_density: int = 12
+    support_tree_tip: float = .8
+    support_tree_diameter: float = 2.0
+    support_tree_preferred: int = 30
     skirts: int = 0
     skirt_distance: float = 6
     ironing: bool = False
@@ -202,7 +210,7 @@ class Settings:
 
     def validate(self, mesh: Mesh | None = None):
         ranges = setting_ranges()
-        integers = {'fill_angle','infill_overlap','bridge_flow','min_layer_time','support_interface_layers','support_threshold','skirts','infill','walls','top_layers','bottom_layers','temperature','first_temperature','fan'}
+        integers = {'fill_angle','infill_overlap','bridge_flow','min_layer_time','support_interface_layers','support_threshold','support_tree_density','support_tree_preferred','skirts','infill','walls','top_layers','bottom_layers','temperature','first_temperature','fan'}
         for key,(low,high,label) in ranges.items():
             val = getattr(self,key)
             if isinstance(val,bool) or not isinstance(val,(int,float)) or not math.isfinite(val) or not low <= val <= high or (key in integers and int(val) != val):
@@ -262,6 +270,9 @@ def profile(settings: Settings) -> str:
         'support_material':'1' if s.support else '0', 'support_material_auto':'1',
         'support_material_speed':v(min(s.speed,30)), 'support_material_xy_spacing':v(s.support_xy_gap), 'dont_support_bridges':'1' if s.support_skip_bridges else '0', 'support_material_interface_speed':'80%',
         'support_material_contact_distance':v(s.support_gap), 'support_material_buildplate_only':'1' if s.support_buildplate_only else '0', 'support_material_style':s.support_style,'support_material_threshold':v(s.support_threshold),'support_material_spacing':v(s.support_spacing), 'support_material_interface_layers':v(s.support_interface_layers),'support_material_interface_spacing':v(s.support_interface_spacing),
+        'support_tree_branch_distance':v(s.support_tree_distance), 'support_tree_top_rate':v(s.support_tree_density)+'%',
+        'support_tree_tip_diameter':v(s.support_tree_tip), 'support_tree_branch_diameter':v(s.support_tree_diameter),
+        'support_tree_angle':'40', 'support_tree_angle_slow':v(s.support_tree_preferred),
         'machine_limits_usage':'time_estimate_only', 'remaining_times':'0',
         'machine_max_feedrate_x':'80,80', 'machine_max_feedrate_y':'80,80', 'machine_max_feedrate_z':'2,2', 'machine_max_feedrate_e':'25,25',
         'machine_max_acceleration_x':'400,400', 'machine_max_acceleration_y':'400,400', 'machine_max_acceleration_z':'40,40', 'machine_max_acceleration_e':'1000,1000',

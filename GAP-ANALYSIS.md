@@ -58,3 +58,10 @@ Restano aperti: layer variabili, modifica/riparazione/taglio mesh, modificatori 
 - Protezione facoltativa delle superfici rivolte verso il basso geometricamente coperte da altra parte dello stesso oggetto: esclusioni native del motore nel 3MF temporaneo, non solo nel rendering; non garantisce riconoscimento di ogni cavità.
 - Pittura manuale di blocker per faccia visibile, gomma, annulla/ripristina, salvataggio per oggetto. Vista dal basso, vista isolata di supporti e verifica di tutti gli strati sul G-code effettivo.
 - Restano da implementare pittura di supporti forzati, volumi blocker, analisi di estraibilità topologica, controllo lunghezza dei ponti in base al materiale e calibrazione fisica. Le 57 impostazioni comprendono 56 valori/toggle del profilo e il nuovo controllo geometrico in Heretic 3D.
+
+## 0.8.0 — Anteprima e orientamento basati sul G-code effettivo
+
+- Eliminata la rappresentazione a colonne dalla vista: il calcolo automatico leggero per l'interfaccia, ma completo per il motore, genera i veri supporti dopo variazioni del modello o del profilo. Arresto volontario e risultati obsoleti scartati; nessun avvio della stampa.
+- Cinque nuovi parametri degli organici passati a PrusaSlicer, per regolare distanza e densità punte, diametro punte/rami, inclinazione preferita. Supporti e interfaccia misurati dal G-code anche se la visualizzazione è limitata.
+- Confronto orientamenti per oggetto singolo: shortlist geometrica, fino a tre slicing effettivi, scelta esplicita dell'utente dopo confronto tra filamento dei supporti, appoggio e tempo. Nessuna garanzia di ottimo globale, estraibilità dei rami o resistenza.
+- Restano da sviluppare blocchi volumetrici, analisi di estraibilità, supporti forzati dipinti, orientamento multi-oggetto, calibrazione materiale/ponte e collaudo fisico.

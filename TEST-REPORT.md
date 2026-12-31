@@ -104,3 +104,17 @@ Nuovo test Qt: tutte e quattro le schede del controllo macchina a 1440×840 e 11
 - Round-trip di blocker, rotazione, specchio e appoggio faccia; geometria sorgente immutata, rifiuto indici fuori intervallo.
 - Qt: selezione delle facce visibili dal basso, pittura con eventi mouse reali, gomma, annulla/ripristina, visualizzazione dei soli segmenti supporto effettivi con/nascondendo il modello, riuso del G-code e invalidazione a ogni modifica. Screenshot controllato; regressioni layout, seriale, esportazione e slicing.
 - Il nuovo algoritmo campiona l'occlusione geometrica: non verifica l'accessibilità dei supporti, non identifica tutte le cavità, non prova la stampabilità degli sbalzi. Il modello concreto dell'utente non era disponibile come STL; non testati quel pezzo, la qualità di stampa, la rimozione fisica, la versione locale del motore sulla X1 o il comportamento senza ventola del pezzo. Protezioni termiche/USB e firmware invariati.
+
+# Test Heretic 3D 0.8.0 — Anteprima reale e orientamenti
+
+31 dicembre 2026 — Qt 6 offscreen, PrusaSlicer CLI 2.8.1 reale, Printcore 2.2.0 su seriale PTY.
+
+**59 test distinti superati, 0 falliti, 0 saltati**: suite da 57 in 59,760 s, più due test mirati in 5,206 s.
+- Il rendering in preparazione usa i segmenti di Support material / Support material interface realmente estrusi, con quota Z effettiva, occlusione e aggiornamento automatico al cambio di rotazione. Nessuna colonna stimata visibile. Misura filamento di supporto completa anche oltre il limite di segmenti visualizzabili.
+- Qt: modifica la geometria, invalida la preview, ricalcola il G-code, non carica automaticamente un nuovo job nel monitor. Annullamento durante un worker volutamente ritardato: risultato scartato, directory temporanea rimossa, nessun job o geometria di supporto obsoleta. Pittura, gomma e vista isolata dei supporti reali verificate, così come i controlli a 1100×700.
+- Confronto orientamenti reale sulla mensola di prova al 50%: 124,52 mm di filamento di supporto nella posa iniziale; 0 mm in ciascuna delle due alternative. Scelta utente, riuso del G-code, annullamento senza cambio di posa e pulizia dei risultati non selezionati.
+- Parametri organici: stessa mensola e stesso profilo con ponti non esclusi; distanza punte 1 mm/densità 15%/angolo preferito 25° → 156,906 mm filamento supporti; distanza 2 mm/densità 12%/angolo 30° → 124,522 mm (-20,64%). Misura relativa al modello di prova, non generalizzabile.
+- Regressione condotto cavo: 580 segmenti interni con supporti griglia precedenti, 5000 con organici senza protezione, 0 con organici e protezione (con o senza esclusione ponti) per la geometria e le impostazioni del test. Regressione blocker manuale: prima 789/792 segmenti nelle due metà, dopo 0/783.
+- Tutte le regressioni precedenti di USB, sicurezza, slicing, G-code, preview e layout superate. Nessun aggiornamento firmware, nessun comando alla stampante fisica.
+
+Non testati: il vero condotto dell'utente (solo immagini, nessun STL), qualità fisica dei supporti/adesione e resistenza, versione RPM del motore sulla macchina Nobara, risposta di modelli molto complessi. L'orientamento è una ricerca limitata, non garantisce il minimo globale; la protezione geometrica delle cavità non garantisce rimozione fisica di tutti i supporti. L'anteprima automatica esegue uno slicing locale completo e può richiedere tempo.

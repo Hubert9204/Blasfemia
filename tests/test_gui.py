@@ -64,7 +64,8 @@ class GuiTests(unittest.TestCase):
             self.assertTrue((d/'out.gcode').exists())
             p.settings_panel.widgets['infill'].setValue(20);self.assertIsNone(p.result);self.assertIsNone(self.window.job)
             self.assertFalse(errors,errors)
-    def test_direct_3d_tools_and_support_estimate(self):
+    @unittest.skipUnless(find_engine(),'Motore CLI richiesto')
+    def test_direct_3d_tools_and_live_real_supports(self):
         from blasfemia.scene import Placed
         from test_raster import overhang_asset
         p=self.window.prepare;p.objects=[Placed(overhang_asset(),rz=25)];p.sync(0);p.viewport.fit();self.app.processEvents()
@@ -77,11 +78,17 @@ class GuiTests(unittest.TestCase):
         moved=p.objects[0];p.undo();self.assertEqual(p.objects[0].x,obj.x);p.redo();self.assertEqual(p.objects[0].x,moved.x)
         p.center();self.assertEqual((p.objects[0].x,p.objects[0].y),(75,75));p.rotate90();self.assertEqual(p.objects[0].rz,115)
         p.settings_panel.widgets['support'].setChecked(True);self.assertEqual(p.analysis.currentData(),'support')
-        self.wait(lambda:v._support_key==v.support_key() and v._support_count>0);self.snap('support-estimate')
-        self.assertIn('celle stimate',p.analysis_info.text())
+        p.settings_panel.widgets['support_skip_bridges'].setChecked(False)
+        self.wait(lambda:p.result is not None,120);self.snap('live-support')
+        self.assertIn('Supporti effettivi',p.analysis_info.text())
+        self.assertEqual(v.mode,'model');self.assertIsNone(self.window.job)
+        original=p.result;segments=sum(len(l.roles.get('Supporti',()))//4 for l in original.preview.layers)
+        self.assertGreater(segments,0);self.assertEqual(len(v.path_data(support_only=True,full=True)[0]),segments)
+        p.rotate90();self.assertIsNone(p.result);self.assertIsNone(v.preview);self.assertFalse(p.working)
+        self.wait(lambda:p.result is not None,120);self.assertIsNot(p.result,original)
+        self.assertIsNone(self.window.job)
         p.analysis.setCurrentIndex(p.analysis.findData('overhang'));self.snap('overhang')
-        self.assertIsNone(p.result)
-        # Support preview did not start the slicer or change the source geometry.
+        self.assertEqual(v.analysis_mode,'overhang')
         self.assertFalse(p.working)
     @unittest.skipUnless(find_engine(),'Motore CLI richiesto')
     def test_paint_blockers_and_real_support_preview(self):
@@ -104,7 +111,7 @@ class GuiTests(unittest.TestCase):
         p.paint_erase.setChecked(False);p.buttons['move'].click()
         errors=[]
         with patch.object(QMessageBox,'warning',side_effect=lambda *a,**k:errors.append(str(a))):
-            p.buttons['check_support'].click();self.wait(lambda:not p.working,120)
+            p.buttons['check_support'].click();self.wait(lambda:not p.working and p.result is not None,120)
         self.assertFalse(errors,errors);self.assertIsNotNone(p.result)
         self.assertEqual(v.mode,'support_paths');self.assertTrue(p.show_support_model.isVisible())
         segments=sum(len(l.roles.get('Supporti',()))//4 for l in p.result.preview.layers)
@@ -114,8 +121,56 @@ class GuiTests(unittest.TestCase):
         original=p.result;p.buttons['check_support'].click();self.assertIs(p.result,original)
         p.set_view('model');p.paint_support(0,tuple(map(int,candidates)),False);self.assertIsNone(p.result)
         self.assertIsNone(self.window.job)
+    @unittest.skipUnless(find_engine(),'Motore CLI richiesto')
+    def test_auto_cancel_during_edit_and_stale_result_cleanup(self):
+        import threading
+        from blasfemia.scene import Placed
+        from blasfemia.slicer import slice_scene
+        from test_raster import overhang_asset
+        p=self.window.prepare;p.objects=[Placed(overhang_asset(),scale=50)];p.sync(0)
+        started=threading.Event();release=threading.Event();results=[]
+        def delayed(objects,settings,cancel):
+            actual=slice_scene(objects,settings)
+            results.append(actual);started.set();release.wait(15)
+            return actual
+        with patch('blasfemia.qt_prepare.slice_scene',side_effect=delayed):
+            try:
+                p.settings_panel.widgets['support'].setChecked(True)
+                self.wait(started.is_set,60)
+                p.rotate90();self.assertIsNone(p.result)
+                p.cancel_work();self.assertEqual(p.analysis.currentData(),'overhang')
+                release.set();self.wait(lambda:not p.auto_worker.is_alive(),20)
+                self.assertIsNone(p.result);self.assertIsNone(p.viewport.preview)
+                self.assertFalse(results[0].job.path.exists())
+                self.assertIsNone(self.window.job)
+            finally:release.set()
+    @unittest.skipUnless(find_engine(),'Motore CLI richiesto')
+    def test_orientation_dialog_real(self):
+        from blasfemia.scene import Placed
+        from test_raster import overhang_asset
+        from PySide6.QtWidgets import QInputDialog
+        p=self.window.prepare;p.objects=[Placed(overhang_asset(),scale=50)];p.sync(0)
+        p.settings_panel.widgets['support'].setChecked(True)
+        p.settings_panel.widgets['support_skip_bridges'].setChecked(False)
+        p.analysis.setCurrentIndex(p.analysis.findData('overhang'))
+        original=p.objects[0];seen=[]
+        def pick(*args):
+            seen.extend(args[3]);return args[3][0],True
+        with patch.object(QInputDialog,'getItem',side_effect=pick):
+            p.buttons['orientations'].click();self.wait(lambda:not p.working and p.result is not None,120)
+        self.assertTrue(seen);self.assertIn('meno supporti',seen[0])
+        self.assertGreaterEqual(len(seen),2)
+        self.assertEqual(p.viewport.mode,'support_paths')
+        self.assertEqual(p.objects[0].asset,original.asset)
+        self.assertIs(self.window.job,p.result.job)
+        self.assertTrue(p.result.job.path.exists())
+        self.snap('orientation-result')
+        original=p.objects[0];result=p.result
+        with patch.object(QInputDialog,'getItem',return_value=('',False)):
+            p.buttons['orientations'].click();self.wait(lambda:not p.working,120)
+        self.assertIs(p.objects[0],original);self.assertIs(p.result,result)
     def test_layout_and_settings(self):
-        p=self.window.prepare;self.assertEqual(len(p.settings_panel.widgets),57)
+        p=self.window.prepare;self.assertEqual(len(p.settings_panel.widgets),62)
         p.settings_panel.advanced.setChecked(True);self.assertTrue(all(not cell.isHidden() for cell,_,_ in p.settings_panel.rows.values()))
         p.settings_panel.search.setText('retrazione');self.assertTrue(any(not cell.isHidden() for cell,_,_ in p.settings_panel.rows.values()));self.assertTrue(any(cell.isHidden() for cell,_,_ in p.settings_panel.rows.values()))
         p.settings_panel.search.clear();p.settings_panel.advanced.setChecked(False)
